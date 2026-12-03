@@ -11,41 +11,58 @@ import (
 )
 
 type selectionWindow struct {
-	d                         *desktop
-	hwnd                      uintptr
-	originalFocus             uintptr
-	image                     *image.RGBA
-	background, dimmed        *bitmap
-	desktopBounds             image.Rectangle
-	selected                  image.Rectangle
-	anchor                    image.Point
-	dragStart                 image.Rectangle
-	dragMode                  int // 0 idle, 1 new, 2 move, 4/8/16/32 resize edges
-	snaps                     []snapTarget
-	snapOff                   bool // the current press moved far enough to be a drag
-	snapLeaf                  image.Rectangle
-	snapHeld                  []image.Rectangle // the path being highlighted, kept through jitter at its edge
-	snapLeft                  time.Time         // when the pointer last moved while off the held part; zero while on it
-	snapRest                  image.Point       // where it was at that moment
-	snapLevel                 int               // steps outward from the smallest part, chosen with the wheel
-	closed                    atomic.Bool       // tells background work that this selection is gone
-	preferPin                 bool
-	preferRecord              bool // opened by the record command: Enter starts recording
-	preferOCR                 bool // opened by the text command: Enter recognizes and copies text
-	busy                      bool
-	cursor                    image.Point
-	toolbarHover              int
-	toolbarFocus              int
-	tool                      string
-	ink                       uint32
-	strokeWidth               int
-	marks, redo               []annotation
-	draft                     *annotation
-	edit, editFont, editBrush uintptr
-	textPoint                 image.Point
-	panelCache                *bitmap
-	panelBounds               image.Rectangle
-	paintBuffer               paintBuffer
+	d                          *desktop
+	hwnd                       uintptr
+	originalFocus              uintptr
+	image                      *image.RGBA
+	background, dimmed         *bitmap
+	desktopBounds              image.Rectangle
+	selected                   image.Rectangle
+	anchor                     image.Point
+	dragStart                  image.Rectangle
+	dragMode                   int // 0 idle, 1 new, 2 move, 4/8/16/32 resize edges
+	snaps                      []snapTarget
+	snapOff                    bool // the current press moved far enough to be a drag
+	snapLeaf                   image.Rectangle
+	snapHeld                   []image.Rectangle // the path being highlighted, kept through jitter at its edge
+	snapLeft                   time.Time         // when the pointer last moved while off the held part; zero while on it
+	snapRest                   image.Point       // where it was at that moment
+	snapLevel                  int               // steps outward from the smallest part, chosen with the wheel
+	closed                     atomic.Bool       // tells background work that this selection is gone
+	preferPin                  bool
+	preferRecord               bool // opened by the record command: Enter starts recording
+	preferOCR                  bool // opened by the text command: Enter recognizes and copies text
+	busy                       bool
+	cursor                     image.Point
+	toolbarHover               int
+	toolbarFocus               int
+	tool                       string
+	ink                        uint32
+	strokeWidth                int
+	marks                      []annotation
+	undo, redo                 [][]annotation
+	draft                      *annotation
+	selectedMark               int
+	hoverMark                  int
+	hoverHandle                handleKind
+	markDrag                   handleKind
+	markDragOrigin             image.Point
+	markDragInitial            annotation
+	markDragDirty              bool
+	colorPickerOpen            bool
+	pickerHue                  float64
+	pickerSat                  float64
+	pickerVal                  float64
+	pickerDrag                 int
+	pickerDragUndo             bool
+	eyedropper                 bool
+	editingTextIndex           int
+	edit, editFont, editBrush  uintptr
+	hexEdit, hexFont, hexBrush uintptr
+	textPoint                  image.Point
+	panelCache                 *bitmap
+	panelBounds                image.Rectangle
+	paintBuffer                paintBuffer
 }
 
 func (d *desktop) openSelection(img *image.RGBA, bounds image.Rectangle, preferPin bool, focus uintptr) error {
@@ -62,7 +79,21 @@ func (d *desktop) openSelection(img *image.RGBA, bounds image.Rectangle, preferP
 		b.close()
 		return err
 	}
-	s := &selectionWindow{d: d, image: img, background: b, dimmed: dimBitmap, desktopBounds: bounds, preferPin: preferPin, originalFocus: focus, cursor: cursorPoint().Sub(bounds.Min), toolbarHover: -1, toolbarFocus: -1}
+	s := &selectionWindow{
+		d:                d,
+		image:            img,
+		background:       b,
+		dimmed:           dimBitmap,
+		desktopBounds:    bounds,
+		preferPin:        preferPin,
+		originalFocus:    focus,
+		cursor:           cursorPoint().Sub(bounds.Min),
+		toolbarHover:     -1,
+		toolbarFocus:     -1,
+		selectedMark:     -1,
+		hoverMark:        -1,
+		editingTextIndex: -1,
+	}
 	s.hwnd = d.createWindow("FLScreenshotSelection", "截图：拖选区域，Enter 确认，P 贴图，Esc 取消", wsExTopmost|wsExToolwindow, d.controller, bounds)
 	if s.hwnd == 0 {
 		b.close()
@@ -71,6 +102,13 @@ func (d *desktop) openSelection(img *image.RGBA, bounds image.Rectangle, preferP
 	}
 	d.selection = s
 	s.ink, s.strokeWidth = d.theme.Danger, 3
+	if d.preferences.Annotation.Color != nil {
+		s.ink = *d.preferences.Annotation.Color & 0xffffff
+	}
+	if d.preferences.Annotation.StrokeWidth > 0 {
+		s.strokeWidth = d.preferences.Annotation.StrokeWidth
+	}
+	s.pickerHue, s.pickerSat, s.pickerVal = rgbToHSV(s.ink)
 	windowAt(s.hwnd, bounds, true)
 	call(user32, "SetForegroundWindow", s.hwnd)
 	call(user32, "SetFocus", s.hwnd)
@@ -84,6 +122,7 @@ func (s *selectionWindow) close() {
 	s.d.selection = nil
 	s.closed.Store(true)
 	s.finishText(false)
+	s.closeColorPicker(false)
 	call(user32, "ReleaseCapture")
 	call(user32, "DestroyWindow", s.hwnd)
 	s.background.close()
@@ -98,7 +137,7 @@ func (s *selectionWindow) close() {
 
 func (s *selectionWindow) toolbar() image.Rectangle {
 	scale := max(1.0, float64(call(user32, "GetDpiForWindow", s.hwnd))/96)
-	w, h := px(458, scale), px(34, scale)
+	w, h := px(488, scale), px(34, scale)
 	if s.tool != "" {
 		h = px(64, scale)
 	}
@@ -126,21 +165,38 @@ func (s *selectionWindow) handle(msg uint32, wparam, lparam uintptr) uintptr {
 	case 0x0014:
 		return 1 // WM_ERASEBKGND
 	case 0x0020:
-		cursor := 32515
-		if s.toolbarHover >= 0 {
+		cursor := 32515 // IDC_CROSS
+		if s.eyedropper {
+			cursor = 32515
+		} else if s.colorPickerOpen && s.cursor.In(s.colorPickerLayout().panel) {
 			cursor = 32512
+		} else if s.toolbarHover >= 0 || (!s.selected.Empty() && s.dragMode == 0 && s.cursor.In(s.toolbar())) {
+			cursor = 32512
+		} else if s.markDrag != handleNone {
+			cursor = cursorForHandle(s.markDrag)
+		} else if s.tool != "" && s.hoverMark >= 0 {
+			cursor = cursorForHandle(s.hoverHandle)
 		}
 		call(user32, "SetCursor", call(user32, "LoadCursorW", 0, cursor))
-		return 1 // IDC_CROSS
+		return 1
 	case wmPaint:
 		s.paint()
 		return 0
 	case wmRButtonUp:
 		if !s.busy {
-			if s.tool != "" {
+			if s.eyedropper {
+				s.eyedropper = false
+				invalidate(s.hwnd)
+			} else if s.colorPickerOpen {
+				s.closeColorPicker(false)
+			} else if s.tool != "" {
 				s.finishText(false)
 				s.tool = ""
 				s.draft = nil
+				s.selectedMark = -1
+				s.hoverMark = -1
+				s.hoverHandle = handleNone
+				s.markDrag = handleNone
 				invalidate(s.hwnd)
 			} else {
 				s.close()
@@ -150,8 +206,17 @@ func (s *selectionWindow) handle(msg uint32, wparam, lparam uintptr) uintptr {
 	case 0x0215:
 		s.dragMode, s.snapOff = 0, false
 		s.draft = nil
+		s.markDrag = handleNone
+		s.markDragDirty = false
+		s.pickerDrag = 0
+		s.pickerDragUndo = false
 		return 0
 	case 0x0133: // WM_CTLCOLOREDIT: native edit keeps IME support.
+		if lparam == s.hexEdit && s.hexEdit != 0 {
+			call(gdi32, "SetTextColor", wparam, rgbRef(s.d.theme.Text))
+			call(gdi32, "SetBkColor", wparam, rgbRef(s.d.theme.Surface))
+			return s.hexBrush
+		}
 		call(gdi32, "SetTextColor", wparam, rgbRef(s.ink))
 		call(gdi32, "SetBkColor", wparam, rgbRef(s.d.theme.Background))
 		return s.editBrush
@@ -162,12 +227,23 @@ func (s *selectionWindow) handle(msg uint32, wparam, lparam uintptr) uintptr {
 		}
 		return 0
 	case wmMouseWheel:
-		if !s.busy && s.dragMode == 0 {
+		if !s.busy && s.dragMode == 0 && !s.colorPickerOpen {
 			s.snapWheel(int16(wparam>>16) > 0)
 		}
 		return 0
 	case wmLButtonDbl:
-		if !s.busy && s.tool == "" && !s.selected.Empty() && mousePoint(lparam).In(s.selected) && !mousePoint(lparam).In(s.toolbar()) {
+		if s.busy {
+			return 0
+		}
+		p := mousePoint(lparam)
+		if s.tool != "" && !s.colorPickerOpen && !s.eyedropper && p.In(s.selected) && !p.In(s.toolbar()) {
+			if idx, _ := s.hitTestMarks(p); idx >= 0 && s.marks[idx].kind == "text" {
+				s.selectedMark = idx
+				s.startEditText(idx)
+				return 0
+			}
+		}
+		if s.tool == "" && !s.selected.Empty() && p.In(s.selected) && !p.In(s.toolbar()) {
 			s.output(s.defaultOutput())
 		}
 		return 0
@@ -178,19 +254,45 @@ func (s *selectionWindow) handle(msg uint32, wparam, lparam uintptr) uintptr {
 		p := mousePoint(lparam)
 		s.toolbarFocus = -1
 		s.finishText(true)
+		if s.eyedropper {
+			if p.In(s.eyedropperButton()) {
+				s.eyedropper = false
+				invalidate(s.hwnd)
+				return 0
+			}
+			s.pickScreenColor(p)
+			return 0
+		}
+		if s.colorPickerOpen {
+			if s.handleColorPickerDown(p) {
+				return 0
+			}
+		}
 		if index := s.toolbarHit(p); index >= 0 {
 			s.activateTool(index)
 			return 0
 		}
 		if s.tool != "" {
+			nPresets := len(presetInkColors)
 			for i, r := range s.inkOptions() {
 				if p.In(r) {
-					if i < 4 {
-						s.ink = s.inkColors()[i]
-					} else {
-						s.strokeWidth = []int{1, 3, 6}[i-4]
+					switch {
+					case i < nPresets:
+						s.closeColorPicker(true)
+						s.applyInk(presetInkColors[i], true, true)
+					case i == nPresets:
+						if s.colorPickerOpen {
+							s.closeColorPicker(true)
+						} else {
+							s.openColorPicker()
+						}
+					case i == nPresets+1:
+						s.closeColorPicker(true)
+						s.eyedropper = !s.eyedropper
+						invalidate(s.hwnd)
+					default:
+						s.applyStrokeWidth(strokeWidths[i-nPresets-2])
 					}
-					invalidate(s.hwnd)
 					return 0
 				}
 			}
@@ -199,14 +301,39 @@ func (s *selectionWindow) handle(msg uint32, wparam, lparam uintptr) uintptr {
 			return 0
 		}
 		if s.tool != "" && p.In(s.selected) {
+			if idx, h := s.hitTestMarks(p); idx >= 0 {
+				s.selectedMark = idx
+				m := s.marks[idx]
+				if m.kind != "mosaic" {
+					s.ink = m.color
+					s.pickerHue, s.pickerSat, s.pickerVal = rgbToHSV(s.ink)
+				}
+				if m.width > 0 {
+					s.strokeWidth = m.width
+				}
+				s.markDrag = h
+				s.markDragOrigin = p
+				s.markDragInitial = m.clone()
+				s.markDragDirty = false
+				if s.hwnd != 0 {
+					call(user32, "SetCapture", s.hwnd)
+				}
+				invalidate(s.hwnd)
+				return 0
+			}
+			s.selectedMark = -1
 			if s.tool == "text" {
 				s.startText(p)
 			} else {
 				s.draft = &annotation{kind: s.tool, points: []image.Point{p, p}, color: s.ink, width: s.strokeWidth}
-				call(user32, "SetCapture", s.hwnd)
+				if s.hwnd != 0 {
+					call(user32, "SetCapture", s.hwnd)
+				}
 			}
+			invalidate(s.hwnd)
 			return 0
 		}
+		s.selectedMark = -1
 		s.anchor, s.dragStart = p, s.selected
 		s.dragMode = s.hitTest(p)
 		if s.dragMode == 1 {
@@ -216,14 +343,38 @@ func (s *selectionWindow) handle(msg uint32, wparam, lparam uintptr) uintptr {
 		return 0
 	case wmMouseMove:
 		previousHover := s.toolbarHover
+		previousMarkHover, previousHandleHover := s.hoverMark, s.hoverHandle
 		s.cursor = mousePoint(lparam)
+		if s.handleColorPickerMove(s.cursor) {
+			return 0
+		}
+		if s.markDrag != handleNone && s.selectedMark >= 0 && s.selectedMark < len(s.marks) {
+			candidate := s.markDragInitial.clone()
+			if s.markDrag == handleBody {
+				delta := s.cursor.Sub(s.markDragOrigin)
+				candidate.translate(delta.X, delta.Y, s.markTextRect(candidate), s.selected)
+			} else {
+				candidate.applyHandleDrag(s.markDragInitial, s.markDrag, s.cursor, s.selected, shiftDown())
+			}
+			if !s.markDragDirty {
+				s.marks[s.selectedMark] = s.markDragInitial.clone()
+				s.pushHistory()
+				s.markDragDirty = true
+			}
+			s.marks[s.selectedMark] = candidate
+			invalidate(s.hwnd)
+			return 0
+		}
 		if s.draft != nil {
-			p := image.Pt(max(s.selected.Min.X, min(s.cursor.X, s.selected.Max.X-1)), max(s.selected.Min.Y, min(s.cursor.Y, s.selected.Max.Y-1)))
+			p := clampPoint(s.cursor, s.selected)
 			if s.draft.kind == "pen" {
 				if p != s.draft.points[len(s.draft.points)-1] {
 					s.draft.points = append(s.draft.points, p)
 				}
 			} else {
+				if shiftDown() {
+					p = constrainDraftPoint(s.draft.kind, s.draft.points[0], p, s.selected)
+				}
 				s.draft.points[1] = p
 			}
 		}
@@ -231,7 +382,12 @@ func (s *selectionWindow) handle(msg uint32, wparam, lparam uintptr) uintptr {
 		if s.dragMode != 0 && !s.busy {
 			s.drag(s.cursor)
 		}
-		if s.dragMode == 0 && s.draft == nil && previousHover >= 0 && s.toolbarHover >= 0 {
+		if s.tool != "" && !s.eyedropper && !s.colorPickerOpen && s.dragMode == 0 && s.draft == nil && s.cursor.In(s.selected) && !s.cursor.In(s.toolbar()) {
+			s.hoverMark, s.hoverHandle = s.hitTestMarks(s.cursor)
+		} else {
+			s.hoverMark, s.hoverHandle = -1, handleNone
+		}
+		if s.dragMode == 0 && s.draft == nil && !s.eyedropper && !s.colorPickerOpen && previousHover >= 0 && s.toolbarHover >= 0 && previousMarkHover == s.hoverMark && previousHandleHover == s.hoverHandle {
 			if previousHover != s.toolbarHover {
 				bar := s.toolbar()
 				// Centered hints can extend beyond either end of the toolbar.
@@ -246,14 +402,29 @@ func (s *selectionWindow) handle(msg uint32, wparam, lparam uintptr) uintptr {
 		return 0
 	case wmLButtonUp:
 		s.cursor = mousePoint(lparam)
+		if s.handleColorPickerUp() {
+			return 0
+		}
+		if s.markDrag != handleNone {
+			s.markDrag = handleNone
+			s.markDragDirty = false
+			if s.hwnd != 0 {
+				call(user32, "ReleaseCapture")
+			}
+			invalidate(s.hwnd)
+			return 0
+		}
 		if s.draft != nil {
 			m := *s.draft
 			s.draft = nil
-			if m.points[0] != m.points[len(m.points)-1] {
+			if m.points[0] != m.points[len(m.points)-1] || (m.kind == "pen" && len(m.points) > 1) {
+				s.pushHistory()
 				s.marks = append(s.marks, m)
-				s.redo = nil
+				s.selectedMark = len(s.marks) - 1
 			}
-			call(user32, "ReleaseCapture")
+			if s.hwnd != 0 {
+				call(user32, "ReleaseCapture")
+			}
 			invalidate(s.hwnd)
 			return 0
 		}
@@ -273,12 +444,24 @@ func (s *selectionWindow) handle(msg uint32, wparam, lparam uintptr) uintptr {
 		}
 		switch wparam {
 		case 0x1B:
-			if s.tool != "" {
+			if s.eyedropper {
+				s.eyedropper = false
+				invalidate(s.hwnd)
+			} else if s.colorPickerOpen {
+				s.closeColorPicker(false)
+			} else if s.selectedMark >= 0 {
+				s.selectedMark = -1
+				invalidate(s.hwnd)
+			} else if s.tool != "" {
 				s.tool = ""
+				s.hoverMark = -1
+				s.hoverHandle = handleNone
 				invalidate(s.hwnd)
 			} else {
 				s.close()
 			}
+		case 0x2E, 0x08: // Delete / Backspace
+			s.deleteSelectedMark()
 		case 0x0D:
 			if s.toolbarFocus >= 0 {
 				s.activateTool(s.toolbarFocus)
@@ -299,15 +482,36 @@ func (s *selectionWindow) handle(msg uint32, wparam, lparam uintptr) uintptr {
 			s.output("pin")
 		case 'A':
 			if !ctrlDown() {
+				s.closeColorPicker(true)
+				s.eyedropper = false
 				s.tool = "arrow"
 				invalidate(s.hwnd)
 			}
+		case 'D':
+			if !ctrlDown() {
+				s.closeColorPicker(true)
+				s.eyedropper = false
+				s.tool = "line"
+				invalidate(s.hwnd)
+			}
 		case 'M':
+			s.closeColorPicker(true)
+			s.eyedropper = false
 			s.tool = "mosaic"
 			invalidate(s.hwnd)
 		case 'R', 'E', 'B', 'T':
+			s.closeColorPicker(true)
+			s.eyedropper = false
 			s.tool = map[uintptr]string{'R': "rect", 'E': "ellipse", 'B': "pen", 'T': "text"}[wparam]
 			invalidate(s.hwnd)
+		case 0xDB: // '['
+			if s.tool != "" {
+				s.applyStrokeWidth(s.strokeWidth - 1)
+			}
+		case 0xDD: // ']'
+			if s.tool != "" {
+				s.applyStrokeWidth(s.strokeWidth + 1)
+			}
 		case 'O':
 			s.output("ocr")
 		case 'L':
@@ -327,7 +531,9 @@ func (s *selectionWindow) handle(msg uint32, wparam, lparam uintptr) uintptr {
 				s.output("save")
 			}
 		case 0x25, 0x26, 0x27, 0x28:
-			if !s.selected.Empty() {
+			if s.selectedMark >= 0 {
+				s.nudgeSelectedMark(uint32(wparam), shiftDown())
+			} else if !s.selected.Empty() {
 				p := pinState{Bounds: s.selected}
 				p.nudge(uint32(wparam), shiftDown())
 				if p.Bounds.In(s.image.Bounds()) {
@@ -425,6 +631,7 @@ func (s *selectionWindow) paint() {
 }
 
 func (s *selectionWindow) draw(dc uintptr) {
+	surf := s.paintBuffer.surface()
 	s.dimmed.draw(dc, s.image.Bounds(), s.image.Bounds())
 	if !s.selected.Empty() {
 		s.background.draw(dc, s.selected, s.selected)
@@ -435,11 +642,39 @@ func (s *selectionWindow) draw(dc uintptr) {
 		s.paintSize(dc)
 		call(gdi32, "SaveDC", dc)
 		call(gdi32, "IntersectClipRect", dc, coord(s.selected.Min.X), coord(s.selected.Min.Y), coord(s.selected.Max.X), coord(s.selected.Max.Y))
-		for _, m := range s.marks {
-			m.draw(dc, s.image, image.Point{})
-		}
-		if s.draft != nil {
-			s.draft.draw(dc, s.image, image.Point{})
+		if surf != nil {
+			clip := s.selected.Intersect(s.paintBuffer.clipRect())
+			gdiDirty := true
+			drawMark := func(m annotation) {
+				if gdiDirty {
+					call(gdi32, "GdiFlush")
+					gdiDirty = false
+				}
+				m.drawPixels(surf, clip, s.image, image.Point{})
+				if m.needsTextDC() {
+					m.drawTextDC(dc, s.image, image.Point{})
+					gdiDirty = true
+				}
+			}
+			for _, m := range s.marks {
+				drawMark(m)
+			}
+			if s.draft != nil {
+				drawMark(*s.draft)
+			}
+			if !s.busy {
+				if gdiDirty {
+					call(gdi32, "GdiFlush")
+				}
+				s.paintMarkSelection(surf, clip)
+			}
+		} else {
+			for _, m := range s.marks {
+				m.draw(dc, s.image, image.Point{})
+			}
+			if s.draft != nil {
+				s.draft.draw(dc, s.image, image.Point{})
+			}
 		}
 		call(gdi32, "RestoreDC", dc, coord(-1))
 	} else {
@@ -453,11 +688,14 @@ func (s *selectionWindow) draw(dc uintptr) {
 		roundPanel(dc, r, px(int(s.d.theme.Radius), uiScale(s.hwnd)), s.d.theme.Background, s.d.theme.Border)
 		text(dc, hint, r, rgbRef(s.d.theme.Text))
 	}
-	if !s.busy && s.tool == "" && s.toolbarHover < 0 && (s.dragMode != 0 || s.selected.Empty() || s.hitTest(s.cursor) > 2) {
+	if !s.busy && (s.eyedropper || (s.tool == "" && s.toolbarHover < 0 && (s.dragMode != 0 || s.selected.Empty() || s.hitTest(s.cursor) > 2))) {
 		s.paintMagnifier(dc)
 	}
 	if !s.selected.Empty() && s.dragMode == 0 {
-		s.paintToolbar(dc)
+		s.paintToolbarOn(dc, surf)
+		if s.colorPickerOpen {
+			s.paintColorPicker(dc, surf)
+		}
 	}
 	if s.busy {
 		r := image.Rect(16, 60, min(s.image.Rect.Dx(), 400), 96)
@@ -471,6 +709,8 @@ func (s *selectionWindow) output(kind string) {
 		return
 	}
 	s.finishText(true)
+	s.closeColorPicker(true)
+	s.eyedropper = false
 	if kind == "scroll" || kind == "record" {
 		region, scale := s.selected.Add(s.desktopBounds.Min), uiScale(s.hwnd)
 		s.d.active.Add(1)
@@ -490,9 +730,10 @@ func (s *selectionWindow) output(kind string) {
 				s.d.report(s.d.controller, err)
 			} else {
 				restored := s.d.selection
-				restored.selected, restored.marks, restored.redo, restored.tool = s.selected, s.marks, s.redo, s.tool
+				restored.selected, restored.marks, restored.undo, restored.redo, restored.tool = s.selected, s.marks, s.undo, s.redo, s.tool
 				restored.ink, restored.strokeWidth, restored.preferRecord, restored.snaps = s.ink, s.strokeWidth, s.preferRecord, s.snaps
 				restored.preferOCR = s.preferOCR
+				restored.pickerHue, restored.pickerSat, restored.pickerVal = rgbToHSV(s.ink)
 				s.d.capturing.Store(true)
 			}
 		}

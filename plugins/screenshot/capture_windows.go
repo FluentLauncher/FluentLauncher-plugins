@@ -202,12 +202,45 @@ func chooseSave(owner uintptr, title, name, dir, kind, extension string) (string
 	return windows.UTF16ToString(file), nil
 }
 
+type annotationPreferences struct {
+	Color        *uint32  `json:"color,omitempty"`
+	StrokeWidth  int      `json:"strokeWidth,omitempty"`
+	CustomColors []uint32 `json:"customColors,omitempty"`
+}
+
+func (a annotationPreferences) normalized() annotationPreferences {
+	if a.Color != nil {
+		c := *a.Color & 0xffffff
+		a.Color = &c
+	}
+	if a.StrokeWidth < 0 || a.StrokeWidth > 24 {
+		a.StrokeWidth = 0
+	}
+	if len(a.CustomColors) > 0 {
+		seen := make(map[uint32]bool, len(a.CustomColors))
+		clean := make([]uint32, 0, min(len(a.CustomColors), 7))
+		for _, c := range a.CustomColors {
+			c &= 0xffffff
+			if !seen[c] {
+				seen[c] = true
+				clean = append(clean, c)
+				if len(clean) == 7 {
+					break
+				}
+			}
+		}
+		a.CustomColors = clean
+	}
+	return a
+}
+
 type preferences struct {
-	IncludePins  bool              `json:"includePins"`
-	NewPinShadow bool              `json:"newPinShadow"`
-	SnapWindows  bool              `json:"snapWindows"`
-	SnapElements bool              `json:"snapElements"`
-	Recording    recordPreferences `json:"recording"`
+	IncludePins  bool                  `json:"includePins"`
+	NewPinShadow bool                  `json:"newPinShadow"`
+	SnapWindows  bool                  `json:"snapWindows"`
+	SnapElements bool                  `json:"snapElements"`
+	Recording    recordPreferences     `json:"recording"`
+	Annotation   annotationPreferences `json:"annotation"`
 }
 
 func preferencesPath() string {
@@ -220,6 +253,7 @@ func loadPreferences() preferences {
 		_ = json.Unmarshal(data, &p)
 	}
 	p.Recording = p.Recording.normalized()
+	p.Annotation = p.Annotation.normalized()
 	return p
 }
 func savePreferences(p preferences) error {

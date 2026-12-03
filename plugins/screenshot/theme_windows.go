@@ -109,10 +109,19 @@ func icon(dc uintptr, name string, r image.Rectangle, c uint32) {
 		call(gdi32, "SelectObject", dc, oldBrush)
 		call(gdi32, "SelectObject", dc, oldPen)
 		call(gdi32, "DeleteObject", pen)
+	case "line":
+		l(3, 17, 17, 3)
 	case "arrow":
 		l(3, 17, 17, 3)
 		l(9, 3, 17, 3)
 		l(17, 3, 17, 11)
+	case "eyedropper":
+		l(13, 3, 17, 7)
+		l(11, 5, 15, 9)
+		l(12, 6, 5, 13)
+		l(14, 8, 7, 15)
+		l(5, 13, 3, 17)
+		l(7, 15, 3, 17)
 	case "pen":
 		l(4, 13, 13, 4)
 		l(13, 4, 16, 7)

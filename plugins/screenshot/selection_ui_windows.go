@@ -10,12 +10,25 @@ import (
 type captureTool struct{ id, label, hint string }
 
 var captureTools = []captureTool{
-	{"rect", "矩形", "R"}, {"ellipse", "椭圆", "E"}, {"arrow", "箭头", "A"},
+	{"rect", "矩形", "R"}, {"ellipse", "椭圆", "E"}, {"line", "直线", "D"}, {"arrow", "箭头", "A"},
 	{"pen", "画笔", "B"}, {"mosaic", "马赛克", "M"}, {"text", "文字", "T"},
 	{"undo", "撤销", "Ctrl+Z"}, {"redo", "重做", "Ctrl+Y"},
 	{"scroll", "滚动截图", "L"}, {"record", "录制", "V"}, {"ocr", "识别文字并复制", "O"}, {"pin", "原地贴图", "P"}, {"save", "保存", "Ctrl+S"},
 	{"close", "取消", "Esc"}, {"check", "完成", "Enter"},
 }
+
+var presetInkColors = []uint32{
+	0xef4444, // 红
+	0xf97316, // 橙
+	0xeab308, // 黄
+	0x22c55e, // 绿
+	0x3b82f6, // 蓝
+	0xa855f7, // 紫
+	0x18181b, // 深灰/黑
+	0xffffff, // 白
+}
+
+var strokeWidths = []int{2, 3, 6, 10}
 
 func (s *selectionWindow) toolbarButtons() []image.Rectangle {
 	bar := s.toolbar()
@@ -28,6 +41,7 @@ func (s *selectionWindow) toolbarButtons() []image.Rectangle {
 	}
 	return buttons
 }
+
 func (s *selectionWindow) toolbarHit(p image.Point) int {
 	if s.selected.Empty() || s.dragMode != 0 {
 		return -1
@@ -39,7 +53,76 @@ func (s *selectionWindow) toolbarHit(p image.Point) int {
 	}
 	return -1
 }
+
+func (s *selectionWindow) inkColors() []uint32 {
+	return presetInkColors
+}
+
+func (s *selectionWindow) inkOptions() []image.Rectangle {
+	bar, scale := s.toolbar(), uiScale(s.hwnd)
+	y0, y1 := bar.Min.Y+px(36, scale), bar.Min.Y+px(60, scale)
+	var out []image.Rectangle
+	// 0..7: 8 preset colors
+	for i := 0; i < len(presetInkColors); i++ {
+		x := bar.Min.X + px(6+i*23, scale)
+		out = append(out, image.Rect(x, y0, x+px(22, scale), y1))
+	}
+	// 8: custom HSV color wheel button
+	cx := bar.Min.X + px(6+len(presetInkColors)*23+3, scale)
+	out = append(out, image.Rect(cx, y0, cx+px(24, scale), y1))
+	// 9: screen eyedropper button
+	ex := cx + px(26, scale)
+	out = append(out, image.Rect(ex, y0, ex+px(24, scale), y1))
+	// 10..13: 4 stroke widths
+	wx := ex + px(32, scale)
+	for i := 0; i < len(strokeWidths); i++ {
+		x := wx + px(i*25, scale)
+		out = append(out, image.Rect(x, y0, x+px(24, scale), y1))
+	}
+	return out
+}
+
+func (s *selectionWindow) customColorButton() image.Rectangle {
+	if s.tool == "" {
+		return image.Rectangle{}
+	}
+	opts := s.inkOptions()
+	idx := len(presetInkColors)
+	if idx < len(opts) {
+		return opts[idx]
+	}
+	return image.Rectangle{}
+}
+
+func (s *selectionWindow) eyedropperButton() image.Rectangle {
+	if s.tool == "" {
+		return image.Rectangle{}
+	}
+	opts := s.inkOptions()
+	idx := len(presetInkColors) + 1
+	if idx < len(opts) {
+		return opts[idx]
+	}
+	return image.Rectangle{}
+}
+
+func (s *selectionWindow) secondaryOptionHit(p image.Point) int {
+	if s.tool == "" || s.selected.Empty() || s.dragMode != 0 {
+		return -1
+	}
+	for i, r := range s.inkOptions() {
+		if p.In(r) {
+			return i
+		}
+	}
+	return -1
+}
+
 func (s *selectionWindow) paintToolbar(dc uintptr) {
+	s.paintToolbarOn(dc, s.paintBuffer.surface())
+}
+
+func (s *selectionWindow) paintToolbarOn(dc uintptr, surf *pixelSurface) {
 	t, scale := s.d.theme, uiScale(s.hwnd)
 	bar := s.toolbar()
 	s.paintFrozenPanel(dc, bar)
@@ -51,7 +134,7 @@ func (s *selectionWindow) paintToolbar(dc uintptr) {
 	for i, r := range buttons {
 		color := t.Text
 		id := captureTools[i].id
-		disabled := (id == "undo" && len(s.marks) == 0) || (id == "redo" && len(s.redo) == 0)
+		disabled := (id == "undo" && !s.canUndo()) || (id == "redo" && len(s.redo) == 0)
 		if id == primary || id == s.tool {
 			roundPanel(dc, r, px(4, scale), t.Accent, t.Accent)
 			color = t.AccentText
@@ -72,22 +155,112 @@ func (s *selectionWindow) paintToolbar(dc uintptr) {
 			frame(dc, r.Inset(1), t.Accent, 1)
 		}
 	}
+	var secondaryHint string
+	var secondaryBtn image.Rectangle
 	if s.tool != "" {
-		for i, r := range s.inkOptions() {
-			if i < 4 {
-				c := s.inkColors()[i]
-				roundPanel(dc, r.Inset(px(5, scale)), px(3, scale), c, c)
+		opts := s.inkOptions()
+		nPresets := len(presetInkColors)
+		customIdx := nPresets
+		eyeIdx := nPresets + 1
+		// Highlight hover/active backgrounds for eyedropper & stroke width buttons first (GDI).
+		if eyeIdx < len(opts) {
+			er := opts[eyeIdx]
+			eyeColor := t.Text
+			if s.eyedropper {
+				roundPanel(dc, er, px(4, scale), t.Accent, t.Accent)
+				eyeColor = t.AccentText
+			} else if s.cursor.In(er) {
+				roundPanel(dc, er, px(4, scale), t.SurfaceHover, t.SurfaceHover)
+			}
+			iconSize := px(16, scale)
+			ix := (er.Min.X + er.Max.X - iconSize) / 2
+			iy := (er.Min.Y + er.Max.Y - iconSize) / 2
+			icon(dc, "eyedropper", image.Rect(ix, iy, ix+iconSize, iy+iconSize), eyeColor)
+			// Vertical divider between color section and stroke widths.
+			divX := er.Max.X + px(4, scale)
+			line(dc, image.Pt(divX, er.Min.Y+px(4, scale)), image.Pt(divX, er.Max.Y-px(4, scale)), t.Border, 1)
+		}
+		for wi, wv := range strokeWidths {
+			r := opts[eyeIdx+1+wi]
+			if s.strokeWidth == wv {
+				roundPanel(dc, r, px(4, scale), t.SurfaceHover, t.Border)
+			} else if s.cursor.In(r) {
+				roundPanel(dc, r, px(4, scale), t.SurfaceHover, t.SurfaceHover)
+			}
+		}
+		if surf != nil {
+			call(gdi32, "GdiFlush")
+			clip := bar.Intersect(s.paintBuffer.clipRect())
+			// Anti-aliased preset color circles.
+			for i := 0; i < nPresets; i++ {
+				r := opts[i]
+				c := presetInkColors[i]
+				cx := float64(r.Min.X+r.Max.X) * 0.5
+				cy := float64(r.Min.Y+r.Max.Y) * 0.5
+				rad := float64(px(7, scale))
+				fillAACircle(surf, clip, cx, cy, rad, c)
+				strokeAACircle(surf, clip, cx, cy, rad, max(1.0, scale), t.Border)
+				if c == s.ink {
+					strokeAACircle(surf, clip, cx, cy, rad+float64(px(2, scale)), max(1.6, 1.8*scale), t.Accent)
+				} else if s.cursor.In(r) {
+					strokeAACircle(surf, clip, cx, cy, rad+float64(px(2, scale)), max(1.2, 1.3*scale), t.TextMuted)
+				}
+			}
+			// Custom HSV color wheel button.
+			cr := opts[customIdx]
+			drawAAColorWheel(surf, clip, cr.Inset(px(2, scale)), s.ink)
+			if s.colorPickerOpen || !s.isPresetInk(s.ink) {
+				cx := float64(cr.Min.X+cr.Max.X) * 0.5
+				cy := float64(cr.Min.Y+cr.Max.Y) * 0.5
+				strokeAACircle(surf, clip, cx, cy, float64(px(10, scale)), max(1.6, 1.8*scale), t.Accent)
+			}
+			// Anti-aliased stroke width dots.
+			dotRadii := []float64{2.2, 3.6, 5.2, 6.8}
+			for wi := range strokeWidths {
+				r := opts[eyeIdx+1+wi]
+				cx := float64(r.Min.X+r.Max.X) * 0.5
+				cy := float64(r.Min.Y+r.Max.Y) * 0.5
+				dotColor := t.Text
+				if s.strokeWidth == strokeWidths[wi] {
+					dotColor = t.Accent
+				}
+				fillAACircle(surf, clip, cx, cy, dotRadii[wi]*scale, dotColor)
+			}
+		} else {
+			for i := 0; i < nPresets; i++ {
+				r := opts[i]
+				c := presetInkColors[i]
+				roundPanel(dc, r.Inset(px(4, scale)), px(3, scale), c, t.Border)
 				if c == s.ink {
 					frame(dc, r, t.Accent, 1)
 				}
-			} else {
-				if s.strokeWidth == []int{1, 3, 6}[i-4] {
-					roundPanel(dc, r, px(3, scale), t.SurfaceHover, t.Border)
-				}
-				line(dc, image.Pt(r.Min.X+5, (r.Min.Y+r.Max.Y)/2), image.Pt(r.Max.X-5, (r.Min.Y+r.Max.Y)/2), t.Text, []int{1, 3, 6}[i-4])
+			}
+			for wi, wv := range strokeWidths {
+				r := opts[eyeIdx+1+wi]
+				line(dc, image.Pt(r.Min.X+5, (r.Min.Y+r.Max.Y)/2), image.Pt(r.Max.X-5, (r.Min.Y+r.Max.Y)/2), t.Text, wv)
 			}
 		}
-		textAligned(dc, "再次点击工具可调整选区", image.Rect(bar.Min.X+px(220, scale), bar.Min.Y+px(34, scale), bar.Max.X, bar.Max.Y), rgbRef(t.TextMuted), false)
+		hintText := "点标注调整 · Shift 对齐"
+		if s.eyedropper {
+			hintText = "单击取色 · Esc 退出"
+		} else if s.selectedMark >= 0 {
+			hintText = "拖动调整 · Del 删除"
+		}
+		lastOpt := opts[len(opts)-1]
+		if bar.Max.X-lastOpt.Max.X >= px(60, scale) {
+			textAligned(dc, hintText, image.Rect(lastOpt.Max.X+px(6, scale), bar.Min.Y+px(35, scale), bar.Max.X-px(6, scale), bar.Max.Y-px(2, scale)), rgbRef(t.TextMuted), false)
+		}
+		if hit := s.secondaryOptionHit(s.cursor); hit >= 0 && s.toolbarHover < 0 && !s.colorPickerOpen {
+			secondaryBtn = opts[hit]
+			switch {
+			case hit == customIdx:
+				secondaryHint = "自定义颜色 · 取色板 / Hex"
+			case hit == eyeIdx:
+				secondaryHint = "屏幕吸管取色"
+			case hit > eyeIdx:
+				secondaryHint = fmt.Sprintf("粗细 %d px · [ / ] 微调", strokeWidths[hit-eyeIdx-1])
+			}
+		}
 	}
 	hintIndex := s.toolbarHover
 	if hintIndex < 0 {
@@ -101,30 +274,27 @@ func (s *selectionWindow) paintToolbar(dc uintptr) {
 			monitor = s.image.Bounds()
 		}
 		paintToolbarHint(dc, hint, button, monitor, scale, t)
+	} else if secondaryHint != "" {
+		monitor := currentMonitor(secondaryBtn.Min.Add(secondaryBtn.Size().Div(2)).Add(s.desktopBounds.Min)).Sub(s.desktopBounds.Min).Intersect(s.image.Bounds())
+		if monitor.Empty() {
+			monitor = s.image.Bounds()
+		}
+		paintToolbarHint(dc, secondaryHint, secondaryBtn, monitor, scale, t)
 	}
-}
-
-func (s *selectionWindow) inkColors() []uint32 {
-	t := s.d.theme
-	return []uint32{t.Danger, t.Accent, t.Text, t.AccentText}
-}
-func (s *selectionWindow) inkOptions() []image.Rectangle {
-	bar, scale := s.toolbar(), uiScale(s.hwnd)
-	var out []image.Rectangle
-	for i := 0; i < 7; i++ {
-		x := bar.Min.X + px(5+i*30, scale)
-		out = append(out, image.Rect(x, bar.Min.Y+px(35, scale), x+px(26, scale), bar.Min.Y+px(59, scale)))
-	}
-	return out
 }
 
 func (s *selectionWindow) activateTool(index int) {
 	s.finishText(true)
+	s.closeColorPicker(true)
+	s.eyedropper = false
 	id := captureTools[index].id
 	switch id {
-	case "rect", "ellipse", "arrow", "pen", "mosaic", "text":
+	case "rect", "ellipse", "line", "arrow", "pen", "mosaic", "text":
 		if s.tool == id {
 			s.tool = ""
+			s.selectedMark = -1
+			s.hoverMark = -1
+			s.hoverHandle = handleNone
 		} else {
 			s.tool = id
 		}

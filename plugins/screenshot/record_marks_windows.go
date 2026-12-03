@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"image"
+	"math"
 	"strconv"
 
 	"golang.org/x/sys/windows"
@@ -21,9 +22,6 @@ var recordMarkTools = []recordItem{
 	{id: "arrow", icon: "arrow", hint: "箭头 · 再点一次或右键退出", width: 32},
 	{id: "number", icon: "number", hint: "序号 · 点击画面依次标 1、2、3", width: 32},
 }
-
-// A color no theme uses: pixels still holding it after drawing are empty.
-const markKey = 0x010203
 
 func isMarkTool(id string) bool {
 	for _, tool := range recordMarkTools {
@@ -92,44 +90,87 @@ func (w *recordWindow) syncMarks() {
 	windowAt(w.hwnd, w.bounds, false) // the bar stays above the marks
 }
 
-// renderMarks presents the marks with per-pixel alpha. While a tool is
-// active, empty pixels keep the faintest alpha so the window gets the mouse.
+// renderMarks presents anti-aliased marks with per-pixel premultiplied alpha.
+// While a tool is active, empty pixels keep the faintest alpha so the window
+// receives mouse input without visibly darkening the recorded area.
 func (w *recordWindow) renderMarks() {
 	s := w.markSurface
 	if w.overlay == 0 || s == nil {
 		return
 	}
 	bounds := image.Rectangle{Max: s.size}
-	fill(s.dc, bounds, rgbRef(markKey))
-	canvas := &image.RGBA{Rect: bounds}
-	for _, m := range w.marks {
-		m.draw(s.dc, canvas, image.Point{})
-	}
-	if w.draft != nil {
-		w.draft.draw(s.dc, canvas, image.Point{})
-	}
-	call(gdi32, "GdiFlush")
 	n := s.size.X * s.size.Y * 4
 	if len(w.markPixels) != n {
 		w.markPixels = make([]byte, n)
 	}
 	pix := w.markPixels
-	if windows.ReadProcessMemory(windows.CurrentProcess(), s.address, &pix[0], uintptr(n), nil) != nil {
-		return
-	}
-	empty := byte(0)
+	clear(pix)
 	if w.tool != "" {
-		empty = 1
+		for i := 3; i < n; i += 4 {
+			pix[i] = 1
+		}
 	}
-	for i := 0; i < n; i += 4 {
-		if pix[i] == markKey&255 && pix[i+1] == markKey>>8&255 && pix[i+2] == markKey>>16 {
-			pix[i], pix[i+1], pix[i+2], pix[i+3] = 0, 0, 0, empty
-		} else {
-			pix[i+3] = 255
+	surf := &pixelSurface{pix: pix, stride: s.size.X * 4, bounds: bounds, bgra: true, premul: true}
+	hasNumbers := false
+	for _, m := range w.marks {
+		m.drawPixels(surf, bounds, nil, image.Point{})
+		if m.kind == "number" {
+			hasNumbers = true
+		}
+	}
+	if w.draft != nil {
+		w.draft.drawPixels(surf, bounds, nil, image.Point{})
+		if w.draft.kind == "number" {
+			hasNumbers = true
 		}
 	}
 	if windows.WriteProcessMemory(windows.CurrentProcess(), s.address, &pix[0], uintptr(n), nil) != nil {
 		return
+	}
+	if hasNumbers {
+		// GDI DrawTextW clears the alpha byte on touched pixels; restore A=255
+		// strictly inside the opaque badge interior while keeping AA edges intact.
+		for _, m := range w.marks {
+			if m.kind == "number" {
+				m.drawTextDC(s.dc, nil, image.Point{})
+			}
+		}
+		if w.draft != nil && w.draft.kind == "number" {
+			w.draft.drawTextDC(s.dc, nil, image.Point{})
+		}
+		call(gdi32, "GdiFlush")
+		if windows.ReadProcessMemory(windows.CurrentProcess(), s.address, &pix[0], uintptr(n), nil) != nil {
+			return
+		}
+		fixNumberAlpha := func(m annotation) {
+			if m.kind != "number" || len(m.points) == 0 {
+				return
+			}
+			a := m.points[0]
+			inner := float64(max(11, m.width*4)) - 1.5
+			cx, cy := float64(a.X)+0.5, float64(a.Y)+0.5
+			x0 := max(0, int(math.Floor(cx-inner)))
+			x1 := min(s.size.X-1, int(math.Ceil(cx+inner)))
+			y0 := max(0, int(math.Floor(cy-inner)))
+			y1 := min(s.size.Y-1, int(math.Ceil(cy+inner)))
+			for y := y0; y <= y1; y++ {
+				dy := float64(y) + 0.5 - cy
+				for x := x0; x <= x1; x++ {
+					if math.Hypot(float64(x)+0.5-cx, dy) <= inner {
+						pix[(y*s.size.X+x)*4+3] = 255
+					}
+				}
+			}
+		}
+		for _, m := range w.marks {
+			fixNumberAlpha(m)
+		}
+		if w.draft != nil {
+			fixNumberAlpha(*w.draft)
+		}
+		if windows.WriteProcessMemory(windows.CurrentProcess(), s.address, &pix[0], uintptr(n), nil) != nil {
+			return
+		}
 	}
 	screen := call(user32, "GetDC", 0)
 	defer call(user32, "ReleaseDC", 0, screen)

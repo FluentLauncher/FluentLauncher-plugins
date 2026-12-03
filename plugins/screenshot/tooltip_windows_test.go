@@ -16,7 +16,7 @@ func TestToolbarHintAlignmentAndDPI(t *testing.T) {
 	defer runtime.UnlockOSThread()
 	for _, scale := range []float64{1, 1.5, 2} {
 		t.Run(fmt.Sprint(scale), func(t *testing.T) {
-			bounds := image.Rect(0, 0, px(800, scale), px(180, scale))
+			bounds := image.Rect(0, 0, px(880, scale), px(180, scale))
 			b, err := newBitmap(image.NewRGBA(bounds))
 			if err != nil {
 				t.Fatal(err)

@@ -253,7 +253,17 @@ func TestNativeLongScrollCaptureAndPreview(t *testing.T) {
 	}
 	d.selection.selected = frozenFirst.Bounds()
 	d.selection.marks = marks
-	d.selection.activateTool(8)
+	scrollIdx := -1
+	for i, tool := range captureTools {
+		if tool.id == "scroll" {
+			scrollIdx = i
+			break
+		}
+	}
+	if scrollIdx < 0 {
+		t.Fatal("scroll tool missing from toolbar")
+	}
+	d.selection.activateTool(scrollIdx)
 	if d.scrolling == nil {
 		t.Fatal("long capture not opened")
 	}

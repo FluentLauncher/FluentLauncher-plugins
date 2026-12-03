@@ -218,7 +218,11 @@ func (w *recordWindow) handleMarks(msg uint32, wparam, lparam uintptr) uintptr {
 			w.syncMarks()
 			return 0
 		}
-		ink.points = []image.Point{p, p}
+		if w.tool == "pen" {
+			ink.points = []image.Point{p}
+		} else {
+			ink.points = []image.Point{p, p}
+		}
 		w.draft = &ink
 		call(user32, "SetCapture", w.overlay)
 		return 0
@@ -226,19 +230,32 @@ func (w *recordWindow) handleMarks(msg uint32, wparam, lparam uintptr) uintptr {
 		if w.draft != nil {
 			p := w.markPoint(lparam)
 			if w.draft.kind != "pen" {
+				if p == w.draft.points[1] {
+					return 0
+				}
 				w.draft.points[1] = p
 			} else if p != w.draft.points[len(w.draft.points)-1] {
 				w.draft.points = append(w.draft.points, p)
+			} else {
+				return 0
 			}
 			w.renderMarks()
 		}
 		return 0
 	case wmLButtonUp:
 		if w.draft != nil {
+			p := w.markPoint(lparam)
+			if w.draft.kind == "pen" {
+				if p != w.draft.points[len(w.draft.points)-1] {
+					w.draft.points = append(w.draft.points, p)
+				}
+			} else {
+				w.draft.points[1] = p
+			}
 			m := *w.draft
 			w.draft = nil
 			call(user32, "ReleaseCapture")
-			if m.points[0] != m.points[len(m.points)-1] {
+			if m.points[0] != m.points[len(m.points)-1] || (m.kind == "pen" && len(m.points) > 1) {
 				w.marks = append(w.marks, m)
 			}
 			w.syncMarks()

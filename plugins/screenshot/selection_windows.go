@@ -34,7 +34,9 @@ type selectionWindow struct {
 	preferOCR                  bool // opened by the text command: Enter recognizes and copies text
 	busy                       bool
 	cursor                     image.Point
+	lensVisible                bool
 	toolbarHover               int
+	secondaryHover             int
 	toolbarFocus               int
 	tool                       string
 	ink                        uint32
@@ -89,6 +91,7 @@ func (d *desktop) openSelection(img *image.RGBA, bounds image.Rectangle, preferP
 		originalFocus:    focus,
 		cursor:           cursorPoint().Sub(bounds.Min),
 		toolbarHover:     -1,
+		secondaryHover:   -1,
 		toolbarFocus:     -1,
 		selectedMark:     -1,
 		hoverMark:        -1,
@@ -325,7 +328,11 @@ func (s *selectionWindow) handle(msg uint32, wparam, lparam uintptr) uintptr {
 			if s.tool == "text" {
 				s.startText(p)
 			} else {
-				s.draft = &annotation{kind: s.tool, points: []image.Point{p, p}, color: s.ink, width: s.strokeWidth}
+				pts := []image.Point{p, p}
+				if s.tool == "pen" {
+					pts = []image.Point{p}
+				}
+				s.draft = &annotation{kind: s.tool, points: pts, color: s.ink, width: s.strokeWidth}
 				if s.hwnd != 0 {
 					call(user32, "SetCapture", s.hwnd)
 				}
@@ -343,12 +350,14 @@ func (s *selectionWindow) handle(msg uint32, wparam, lparam uintptr) uintptr {
 		return 0
 	case wmMouseMove:
 		previousHover := s.toolbarHover
+		previousSecondary := s.secondaryHover
 		previousMarkHover, previousHandleHover := s.hoverMark, s.hoverHandle
 		s.cursor = mousePoint(lparam)
 		if s.handleColorPickerMove(s.cursor) {
 			return 0
 		}
 		if s.markDrag != handleNone && s.selectedMark >= 0 && s.selectedMark < len(s.marks) {
+			oldMark := s.marks[s.selectedMark]
 			candidate := s.markDragInitial.clone()
 			if s.markDrag == handleBody {
 				delta := s.cursor.Sub(s.markDragOrigin)
@@ -356,47 +365,76 @@ func (s *selectionWindow) handle(msg uint32, wparam, lparam uintptr) uintptr {
 			} else {
 				candidate.applyHandleDrag(s.markDragInitial, s.markDrag, s.cursor, s.selected, shiftDown())
 			}
-			if !s.markDragDirty {
+			firstDirty := !s.markDragDirty
+			if firstDirty {
 				s.marks[s.selectedMark] = s.markDragInitial.clone()
 				s.pushHistory()
 				s.markDragDirty = true
 			}
 			s.marks[s.selectedMark] = candidate
-			invalidate(s.hwnd)
+			if s.hwnd != 0 {
+				handlePad := px(10, uiScale(s.hwnd)) + 4
+				oldDirty := oldMark.visualBounds(s.markTextRect(oldMark)).Inset(-handlePad).Intersect(s.selected)
+				newDirty := candidate.visualBounds(s.markTextRect(candidate)).Inset(-handlePad).Intersect(s.selected)
+				invalidateRect(s.hwnd, oldDirty.Union(newDirty))
+				if firstDirty {
+					invalidateRect(s.hwnd, s.toolbar())
+				}
+			}
 			return 0
 		}
 		if s.draft != nil {
 			p := clampPoint(s.cursor, s.selected)
 			if s.draft.kind == "pen" {
-				if p != s.draft.points[len(s.draft.points)-1] {
+				prev := s.draft.points[len(s.draft.points)-1]
+				if p != prev {
 					s.draft.points = append(s.draft.points, p)
+					pad := max(4, (s.draft.width+1)/2+4)
+					seg := orderedRect(prev, p)
+					dirty := image.Rect(seg.Min.X-pad, seg.Min.Y-pad, seg.Max.X+1+pad, seg.Max.Y+1+pad).Intersect(s.selected)
+					invalidateRect(s.hwnd, dirty)
 				}
-			} else {
-				if shiftDown() {
-					p = constrainDraftPoint(s.draft.kind, s.draft.points[0], p, s.selected)
-				}
-				s.draft.points[1] = p
+				return 0
 			}
+			if shiftDown() {
+				p = constrainDraftPoint(s.draft.kind, s.draft.points[0], p, s.selected)
+			}
+			if p == s.draft.points[1] {
+				return 0
+			}
+			oldDirty := s.draft.visualBounds(image.Rectangle{}).Intersect(s.selected)
+			s.draft.points[1] = p
+			newDirty := s.draft.visualBounds(image.Rectangle{}).Intersect(s.selected)
+			invalidateRect(s.hwnd, oldDirty.Union(newDirty))
+			return 0
 		}
 		s.toolbarHover = s.toolbarHit(s.cursor)
+		s.secondaryHover = s.secondaryOptionHit(s.cursor)
 		if s.dragMode != 0 && !s.busy {
 			s.drag(s.cursor)
 		}
-		if s.tool != "" && !s.eyedropper && !s.colorPickerOpen && s.dragMode == 0 && s.draft == nil && s.cursor.In(s.selected) && !s.cursor.In(s.toolbar()) {
+		if s.tool != "" && !s.eyedropper && !s.colorPickerOpen && s.dragMode == 0 && s.cursor.In(s.selected) && !s.cursor.In(s.toolbar()) {
 			s.hoverMark, s.hoverHandle = s.hitTestMarks(s.cursor)
 		} else {
 			s.hoverMark, s.hoverHandle = -1, handleNone
 		}
-		if s.dragMode == 0 && s.draft == nil && !s.eyedropper && !s.colorPickerOpen && previousHover >= 0 && s.toolbarHover >= 0 && previousMarkHover == s.hoverMark && previousHandleHover == s.hoverHandle {
-			if previousHover != s.toolbarHover {
-				bar := s.toolbar()
-				// Centered hints can extend beyond either end of the toolbar.
-				// Repaint their full horizontal band without redrawing the desktop.
-				margin := px(30, uiScale(s.hwnd))
-				r := winRect(image.Rect(0, max(0, bar.Min.Y-margin), s.image.Rect.Dx(), min(s.image.Rect.Dy(), bar.Max.Y+margin)))
-				call(user32, "InvalidateRect", s.hwnd, ptr(&r), 0)
+		if s.dragMode == 0 && !s.eyedropper && !s.colorPickerOpen && !s.selected.Empty() {
+			showLens := s.tool == "" && s.toolbarHover < 0 && s.hitTest(s.cursor) > 2
+			wasLens := s.lensVisible
+			s.lensVisible = showLens
+			if !showLens && !wasLens && previousMarkHover == s.hoverMark && previousHandleHover == s.hoverHandle {
+				if previousHover == s.toolbarHover && previousSecondary == s.secondaryHover {
+					return 0
+				}
+				if previousHover >= 0 || s.toolbarHover >= 0 || previousSecondary >= 0 || s.secondaryHover >= 0 {
+					bar := s.toolbar()
+					margin := px(34, uiScale(s.hwnd))
+					invalidateRect(s.hwnd, image.Rect(0, max(0, bar.Min.Y-margin), s.image.Rect.Dx(), min(s.image.Rect.Dy(), bar.Max.Y+margin)))
+					return 0
+				}
 			}
-			return 0
+		} else {
+			s.lensVisible = !s.busy && (s.eyedropper || (s.tool == "" && s.toolbarHover < 0 && (s.dragMode != 0 || s.selected.Empty() || s.hitTest(s.cursor) > 2)))
 		}
 		invalidate(s.hwnd)
 		return 0
@@ -415,6 +453,17 @@ func (s *selectionWindow) handle(msg uint32, wparam, lparam uintptr) uintptr {
 			return 0
 		}
 		if s.draft != nil {
+			p := clampPoint(s.cursor, s.selected)
+			if s.draft.kind == "pen" {
+				if p != s.draft.points[len(s.draft.points)-1] {
+					s.draft.points = append(s.draft.points, p)
+				}
+			} else {
+				if shiftDown() {
+					p = constrainDraftPoint(s.draft.kind, s.draft.points[0], p, s.selected)
+				}
+				s.draft.points[1] = p
+			}
 			m := *s.draft
 			s.draft = nil
 			if m.points[0] != m.points[len(m.points)-1] || (m.kind == "pen" && len(m.points) > 1) {
@@ -632,51 +681,72 @@ func (s *selectionWindow) paint() {
 
 func (s *selectionWindow) draw(dc uintptr) {
 	surf := s.paintBuffer.surface()
-	s.dimmed.draw(dc, s.image.Bounds(), s.image.Bounds())
+	clip := s.paintBuffer.clipRect()
+	if clip.Empty() {
+		clip = s.image.Bounds()
+	}
+	if s.selected.Empty() || !clip.In(s.selected) {
+		s.dimmed.draw(dc, clip, clip)
+	}
 	if !s.selected.Empty() {
-		s.background.draw(dc, s.selected, s.selected)
-		wr := winRect(s.selected.Inset(-1))
-		brush := call(gdi32, "CreateSolidBrush", rgbRef(s.d.theme.Accent))
-		call(user32, "FrameRect", dc, ptr(&wr), brush)
-		call(gdi32, "DeleteObject", brush)
-		s.paintSize(dc)
-		call(gdi32, "SaveDC", dc)
-		call(gdi32, "IntersectClipRect", dc, coord(s.selected.Min.X), coord(s.selected.Min.Y), coord(s.selected.Max.X), coord(s.selected.Max.Y))
-		if surf != nil {
-			clip := s.selected.Intersect(s.paintBuffer.clipRect())
-			gdiDirty := true
-			drawMark := func(m annotation) {
-				if gdiDirty {
-					call(gdi32, "GdiFlush")
-					gdiDirty = false
-				}
-				m.drawPixels(surf, clip, s.image, image.Point{})
-				if m.needsTextDC() {
-					m.drawTextDC(dc, s.image, image.Point{})
-					gdiDirty = true
-				}
-			}
-			for _, m := range s.marks {
-				drawMark(m)
-			}
-			if s.draft != nil {
-				drawMark(*s.draft)
-			}
-			if !s.busy {
-				if gdiDirty {
-					call(gdi32, "GdiFlush")
-				}
-				s.paintMarkSelection(surf, clip)
-			}
-		} else {
-			for _, m := range s.marks {
-				m.draw(dc, s.image, image.Point{})
-			}
-			if s.draft != nil {
-				s.draft.draw(dc, s.image, image.Point{})
-			}
+		selClip := s.selected.Intersect(clip)
+		if !selClip.Empty() {
+			s.background.draw(dc, selClip, selClip)
 		}
-		call(gdi32, "RestoreDC", dc, coord(-1))
+		if !clip.In(s.selected) {
+			wr := winRect(s.selected.Inset(-1))
+			brush := call(gdi32, "CreateSolidBrush", rgbRef(s.d.theme.Accent))
+			call(user32, "FrameRect", dc, ptr(&wr), brush)
+			call(gdi32, "DeleteObject", brush)
+		}
+		if s.sizeRect().Overlaps(clip) {
+			s.paintSize(dc)
+		}
+		if !selClip.Empty() {
+			call(gdi32, "SaveDC", dc)
+			call(gdi32, "IntersectClipRect", dc, coord(s.selected.Min.X), coord(s.selected.Min.Y), coord(s.selected.Max.X), coord(s.selected.Max.Y))
+			if surf != nil {
+				gdiDirty := true
+				drawMark := func(m annotation) {
+					if gdiDirty {
+						call(gdi32, "GdiFlush")
+						gdiDirty = false
+					}
+					m.drawPixels(surf, selClip, s.image, image.Point{})
+					if m.needsTextDC() {
+						m.drawTextDC(dc, s.image, image.Point{})
+						gdiDirty = true
+					}
+				}
+				for _, m := range s.marks {
+					var tr image.Rectangle
+					if m.kind == "text" {
+						tr = s.markTextRect(m)
+					}
+					if !m.visualBounds(tr).Overlaps(selClip) {
+						continue
+					}
+					drawMark(m)
+				}
+				if s.draft != nil {
+					drawMark(*s.draft)
+				}
+				if !s.busy {
+					if gdiDirty {
+						call(gdi32, "GdiFlush")
+					}
+					s.paintMarkSelection(surf, selClip)
+				}
+			} else {
+				for _, m := range s.marks {
+					m.draw(dc, s.image, image.Point{})
+				}
+				if s.draft != nil {
+					s.draft.draw(dc, s.image, image.Point{})
+				}
+			}
+			call(gdi32, "RestoreDC", dc, coord(-1))
+		}
 	} else {
 		hint := "拖选截图区域，拖动边缘调整大小 · Esc / 右键取消"
 		if snap := s.snapCandidate(); !snap.Empty() {
@@ -692,8 +762,16 @@ func (s *selectionWindow) draw(dc uintptr) {
 		s.paintMagnifier(dc)
 	}
 	if !s.selected.Empty() && s.dragMode == 0 {
-		s.paintToolbarOn(dc, surf)
-		if s.colorPickerOpen {
+		bar := s.toolbar()
+		toolbarRegion := bar.Inset(-2)
+		if s.draft == nil && (s.toolbarHover >= 0 || s.toolbarFocus >= 0 || (s.tool != "" && s.secondaryOptionHit(s.cursor) >= 0)) {
+			margin := px(34, uiScale(s.hwnd))
+			toolbarRegion = image.Rect(0, max(0, bar.Min.Y-margin), s.image.Rect.Dx(), min(s.image.Rect.Dy(), bar.Max.Y+margin))
+		}
+		if clip.Overlaps(toolbarRegion) {
+			s.paintToolbarOn(dc, surf)
+		}
+		if s.colorPickerOpen && clip.Overlaps(s.colorPickerLayout().panel.Inset(-4)) {
 			s.paintColorPicker(dc, surf)
 		}
 	}

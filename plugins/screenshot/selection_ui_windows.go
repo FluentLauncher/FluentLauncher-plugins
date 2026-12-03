@@ -312,12 +312,17 @@ func (s *selectionWindow) activateTool(index int) {
 	invalidate(s.hwnd)
 }
 
-func (s *selectionWindow) paintSize(dc uintptr) {
-	t, scale := s.d.theme, uiScale(s.hwnd)
+func (s *selectionWindow) sizeRect() image.Rectangle {
+	scale := uiScale(s.hwnd)
 	h, w := px(26, scale), px(128, scale)
 	y := max(0, s.selected.Min.Y-h-px(6, scale))
 	x := min(s.selected.Min.X, max(0, s.image.Rect.Dx()-w))
-	r := image.Rect(x, y, min(x+w, s.image.Rect.Dx()), y+h)
+	return image.Rect(x, y, min(x+w, s.image.Rect.Dx()), y+h)
+}
+
+func (s *selectionWindow) paintSize(dc uintptr) {
+	t, scale := s.d.theme, uiScale(s.hwnd)
+	r := s.sizeRect()
 	roundPanel(dc, r, px(4, scale), t.Background, t.Border)
 	text(dc, fmt.Sprintf("%d × %d", s.selected.Dx(), s.selected.Dy()), r, rgbRef(t.Text))
 }

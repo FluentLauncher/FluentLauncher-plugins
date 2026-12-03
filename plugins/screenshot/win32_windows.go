@@ -182,7 +182,14 @@ func windowAtLevel(hwnd uintptr, bounds image.Rectangle, activate, topmost bool)
 	} // HWND_NOTOPMOST
 	call(user32, "SetWindowPos", hwnd, level, coord(bounds.Min.X), coord(bounds.Min.Y), uintptr(bounds.Dx()), uintptr(bounds.Dy()), flags)
 }
-func invalidate(hwnd uintptr)           { call(user32, "InvalidateRect", hwnd, 0, 0) }
+func invalidate(hwnd uintptr) { call(user32, "InvalidateRect", hwnd, 0, 0) }
+func invalidateRect(hwnd uintptr, r image.Rectangle) {
+	if hwnd == 0 || r.Empty() {
+		return
+	}
+	wr := winRect(r)
+	call(user32, "InvalidateRect", hwnd, ptr(&wr), 0)
+}
 func systemColor(index uintptr) uintptr { return call(user32, "GetSysColor", index) }
 
 func fill(dc uintptr, r image.Rectangle, color uintptr) {
@@ -284,9 +291,17 @@ func (b *bitmap) draw(dc uintptr, dest, src image.Rectangle) {
 }
 
 func (b *bitmap) drawMode(dc uintptr, dest, src image.Rectangle, mode int) {
+	if dest.Empty() || src.Empty() {
+		return
+	}
 	mem := call(gdi32, "CreateCompatibleDC", dc)
 	old := call(gdi32, "SelectObject", mem, b.handle)
 	defer func() { call(gdi32, "SelectObject", mem, old); call(gdi32, "DeleteDC", mem) }()
+	if dest.Size() == src.Size() {
+		call(gdi32, "BitBlt", dc, coord(dest.Min.X), coord(dest.Min.Y), uintptr(dest.Dx()), uintptr(dest.Dy()), mem,
+			coord(src.Min.X), coord(src.Min.Y), srccopy)
+		return
+	}
 	call(gdi32, "SetStretchBltMode", dc, mode)
 	call(gdi32, "SetBrushOrgEx", dc, 0, 0, 0)
 	call(gdi32, "StretchBlt", dc, coord(dest.Min.X), coord(dest.Min.Y), uintptr(dest.Dx()), uintptr(dest.Dy()), mem,

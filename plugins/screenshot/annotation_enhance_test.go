@@ -79,18 +79,28 @@ func TestAntiAliasedAnnotationsAndPenSmoothing(t *testing.T) {
 		}
 	}
 
-	// Pen smoothing anchors start/end and subdivides curves smoothly.
-	raw := []image.Point{{10, 10}, {40, 60}, {80, 20}, {120, 70}}
-	smoothed := smoothPenPoints(raw)
-	if len(smoothed) <= len(raw) {
-		t.Fatalf("expected Bezier subdivision to produce more points than %d, got %d", len(raw), len(smoothed))
+	// Pen trajectory must faithfully preserve every distinct recorded cursor point
+	// (including tight turns and fine 1-2px movements) without Laplacian shrinkage.
+	raw := []image.Point{{10, 10}, {11, 10}, {11, 10}, {40, 60}, {80, 20}, {120, 70}}
+	traced := smoothPenPoints(raw)
+	if len(traced) != 5 {
+		t.Fatalf("expected 5 deduplicated exact points, got %d: %+v", len(traced), traced)
 	}
-	if math.Abs(smoothed[0].x-10.5) > 0.01 || math.Abs(smoothed[0].y-10.5) > 0.01 {
-		t.Fatalf("pen start point shifted: %+v", smoothed[0])
+	wantPts := []image.Point{{10, 10}, {11, 10}, {40, 60}, {80, 20}, {120, 70}}
+	for i, wp := range wantPts {
+		if math.Abs(traced[i].x-(float64(wp.X)+0.5)) > 1e-6 || math.Abs(traced[i].y-(float64(wp.Y)+0.5)) > 1e-6 {
+			t.Fatalf("pen point[%d] shifted: got %+v want (%v,%v)", i, traced[i], float64(wp.X)+0.5, float64(wp.Y)+0.5)
+		}
 	}
-	last := smoothed[len(smoothed)-1]
-	if math.Abs(last.x-120.5) > 0.01 || math.Abs(last.y-70.5) > 0.01 {
-		t.Fatalf("pen end point shifted: %+v", last)
+	// Rendered pen stroke must solidly hit every recorded vertex pixel.
+	penOut, err := renderAnnotations(makeWhite(160, 100), []annotation{{kind: "pen", points: wantPts, color: ink, width: 3}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, wp := range wantPts {
+		if c := penOut.RGBAAt(wp.X, wp.Y); c != target {
+			t.Fatalf("pen stroke missed recorded cursor pixel %v: got %v want %v", wp, c, target)
+		}
 	}
 }
 
@@ -413,4 +423,159 @@ func TestRecordOverlayPremultipliedAlpha(t *testing.T) {
 	if semi == 0 {
 		t.Fatal("expected anti-aliased semi-transparent edge pixels on diagonal arrow")
 	}
+}
+
+func TestPenAndArrowDirtyClipConsistencyAndVisualBounds(t *testing.T) {
+	makeWhite := func(w, h int) *image.RGBA {
+		img := image.NewRGBA(image.Rect(0, 0, w, h))
+		for i := 0; i < len(img.Pix); i += 4 {
+			img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = 255, 255, 255, 255
+		}
+		return img
+	}
+
+	// Build a large cross-canvas pen stroke (> 65536 px bounding box to exercise sparse tile path)
+	// with tight loops and sharp corners.
+	penPts := make([]image.Point, 0, 240)
+	for i := 0; i < 120; i++ {
+		x := 20 + i*3
+		y := 30 + i*2 + int(math.Round(18*math.Sin(float64(i)*0.25)))
+		penPts = append(penPts, image.Pt(x, y))
+	}
+	// Add a tight 12px square turn to verify zero corner cutting.
+	penPts = append(penPts, image.Pt(380, 270), image.Pt(392, 270), image.Pt(392, 282), image.Pt(380, 282))
+
+	marks := []annotation{
+		{kind: "pen", points: penPts, color: 0xef4444, width: 3},
+		{kind: "arrow", points: []image.Point{{30, 320}, {410, 45}}, color: 0x3b82f6, width: 4},
+		{kind: "arrow", points: []image.Point{{50, 200}, {390, 200}}, color: 0x22c55e, width: 6},
+		{kind: "arrow", points: []image.Point{{220, 60}, {220, 310}}, color: 0xa855f7, width: 2},
+	}
+
+	const W, H = 460, 360
+	for _, m := range marks {
+		full := makeWhite(W, H)
+		m.drawPixels(rgbaSurface(full), full.Bounds(), nil, image.Point{})
+
+		// 1. visualBounds must contain every single painted pixel (no stale trails on partial repaint).
+		vb := m.visualBounds(image.Rectangle{})
+		for y := 0; y < H; y++ {
+			for x := 0; x < W; x++ {
+				c := full.RGBAAt(x, y)
+				if (c.R != 255 || c.G != 255 || c.B != 255) && !image.Pt(x, y).In(vb) {
+					t.Fatalf("%s painted pixel (%d,%d) outside visualBounds %v", m.kind, x, y, vb)
+				}
+			}
+		}
+
+		// 2. Rendering in disjoint 53x47 dirty tiles must match full-canvas rendering bit-for-bit.
+		tiled := makeWhite(W, H)
+		surf := rgbaSurface(tiled)
+		for y := 0; y < H; y += 47 {
+			for x := 0; x < W; x += 53 {
+				tile := image.Rect(x, y, min(W, x+53), min(H, y+47))
+				m.drawPixels(surf, tile, nil, image.Point{})
+			}
+		}
+		for i := range full.Pix {
+			if full.Pix[i] != tiled.Pix[i] {
+				px := (i / 4) % W
+				py := (i / 4) / W
+				t.Fatalf("%s dirty-tile render diverged from full render at (%d,%d): full=%v tiled=%v",
+					m.kind, px, py, full.RGBAAt(px, py), tiled.RGBAAt(px, py))
+			}
+		}
+	}
+}
+
+func TestDraftMouseUpCapturesFinalPointAndClosedPenLoop(t *testing.T) {
+	pos := func(p image.Point) uintptr { return uintptr(uint32(uint16(p.X)) | uint32(uint16(p.Y))<<16) }
+	newSel := func(tool string) *selectionWindow {
+		return &selectionWindow{
+			d:                &desktop{theme: testTheme(false)},
+			image:            image.NewRGBA(image.Rect(0, 0, 500, 400)),
+			selected:         image.Rect(20, 20, 480, 320),
+			tool:             tool,
+			ink:              0xef4444,
+			strokeWidth:      3,
+			toolbarHover:     -1,
+			secondaryHover:   -1,
+			toolbarFocus:     -1,
+			selectedMark:     -1,
+			hoverMark:        -1,
+			editingTextIndex: -1,
+		}
+	}
+
+	// Arrow: release point differs from last move point and must not be dropped.
+	sa := newSel("arrow")
+	sa.handle(wmLButtonDown, 0, pos(image.Pt(60, 60)))
+	sa.handle(wmMouseMove, 0, pos(image.Pt(180, 120)))
+	sa.handle(wmLButtonUp, 0, pos(image.Pt(240, 150)))
+	if len(sa.marks) != 1 || sa.marks[0].points[1] != image.Pt(240, 150) {
+		t.Fatalf("arrow lost release endpoint: %+v", sa.marks)
+	}
+
+	// Pen: closed loop returning to start point must be retained, and release point recorded.
+	sp := newSel("pen")
+	sp.handle(wmLButtonDown, 0, pos(image.Pt(100, 100)))
+	sp.handle(wmMouseMove, 0, pos(image.Pt(140, 100)))
+	sp.handle(wmMouseMove, 0, pos(image.Pt(140, 140)))
+	sp.handle(wmMouseMove, 0, pos(image.Pt(100, 140)))
+	sp.handle(wmLButtonUp, 0, pos(image.Pt(100, 100)))
+	if len(sp.marks) != 1 {
+		t.Fatalf("closed pen loop was discarded: %+v", sp.marks)
+	}
+	pts := sp.marks[0].points
+	if len(pts) != 5 || pts[0] != image.Pt(100, 100) || pts[len(pts)-1] != image.Pt(100, 100) {
+		t.Fatalf("closed pen loop points mismatch: %+v", pts)
+	}
+
+	// Pen: single stationary click without movement does not create a stray mark.
+	sc := newSel("pen")
+	sc.handle(wmLButtonDown, 0, pos(image.Pt(100, 100)))
+	sc.handle(wmLButtonUp, 0, pos(image.Pt(100, 100)))
+	if len(sc.marks) != 0 {
+		t.Fatalf("stationary pen click should not create a mark, got %+v", sc.marks)
+	}
+}
+
+func BenchmarkInteractiveAnnotations(b *testing.B) {
+	img := image.NewRGBA(image.Rect(0, 0, 1920, 1080))
+	surf := rgbaSurface(img)
+	fullClip := img.Bounds()
+
+	b.Run("LargeDiagonalArrow", func(b *testing.B) {
+		m := annotation{kind: "arrow", points: []image.Point{{120, 120}, {1420, 880}}, color: 0xef4444, width: 4}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			m.drawPixels(surf, fullClip, nil, image.Point{})
+		}
+	})
+
+	penPts := make([]image.Point, 300)
+	for i := range penPts {
+		penPts[i] = image.Pt(100+i*4, 150+i*2+int(math.Round(60*math.Sin(float64(i)*0.12))))
+	}
+	penMark := annotation{kind: "pen", points: penPts, color: 0xef4444, width: 3}
+
+	b.Run("LargePenFullClip", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			penMark.drawPixels(surf, fullClip, nil, image.Point{})
+		}
+	})
+
+	b.Run("LargePenIncrementalDirtyClip", func(b *testing.B) {
+		last := penPts[len(penPts)-1]
+		prev := penPts[len(penPts)-2]
+		dirty := orderedRect(prev, last).Inset(-8)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			penMark.drawPixels(surf, dirty, nil, image.Point{})
+		}
+	})
 }

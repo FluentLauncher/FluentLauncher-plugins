@@ -101,6 +101,58 @@ func (m annotation) bounds(textRect image.Rectangle) image.Rectangle {
 	}
 }
 
+// visualBounds returns a conservative bounding box covering all pixels painted
+// by the annotation (including stroke width, arrowhead wings, and AA fringe).
+func (m annotation) visualBounds(textRect image.Rectangle) image.Rectangle {
+	if len(m.points) == 0 {
+		return image.Rectangle{}
+	}
+	w := max(1, m.width)
+	pad := max(4, (w+1)/2+4)
+	switch m.kind {
+	case "text":
+		return m.bounds(textRect).Inset(-4)
+	case "number":
+		return m.bounds(image.Rectangle{}).Inset(-4)
+	case "pen":
+		b := m.pointBounds()
+		return image.Rect(b.Min.X-pad, b.Min.Y-pad, b.Max.X+1+pad, b.Max.Y+1+pad)
+	case "line":
+		r := orderedRect(m.points[0], m.points[len(m.points)-1])
+		return image.Rect(r.Min.X-pad, r.Min.Y-pad, r.Max.X+1+pad, r.Max.Y+1+pad)
+	case "arrow":
+		a := m.points[0]
+		b := m.points[len(m.points)-1]
+		ax, ay := float64(a.X)+0.5, float64(a.Y)+0.5
+		bx, by := float64(b.X)+0.5, float64(b.Y)+0.5
+		dx, dy := bx-ax, by-ay
+		dist := math.Hypot(dx, dy)
+		radius := max(0.75, float64(w)*0.5)
+		minX, maxX := min(ax, bx), max(ax, bx)
+		minY, maxY := min(ay, by), max(ay, by)
+		if dist >= 1.5 {
+			ux, uy := dx/dist, dy/dist
+			vx, vy := -uy, ux
+			headLen := max(12.0, float64(w)*4.5)
+			if headLen > dist*0.75 {
+				headLen = dist * 0.75
+			}
+			headHalfW := max(radius*2.1, headLen*0.42)
+			lx, ly := bx-ux*headLen+vx*headHalfW, by-uy*headLen+vy*headHalfW
+			rx, ry := bx-ux*headLen-vx*headHalfW, by-uy*headLen-vy*headHalfW
+			minX = min(minX, min(lx, rx))
+			maxX = max(maxX, max(lx, rx))
+			minY = min(minY, min(ly, ry))
+			maxY = max(maxY, max(ly, ry))
+		}
+		p := int(math.Ceil(radius)) + 4
+		return image.Rect(int(math.Floor(minX))-p, int(math.Floor(minY))-p, int(math.Ceil(maxX))+p+1, int(math.Ceil(maxY))+p+1)
+	default:
+		r := orderedRect(m.points[0], m.points[len(m.points)-1])
+		return image.Rect(r.Min.X-pad, r.Min.Y-pad, r.Max.X+1+pad, r.Max.Y+1+pad)
+	}
+}
+
 func (m annotation) handles(textRect image.Rectangle) []annotationHandle {
 	if len(m.points) == 0 {
 		return nil

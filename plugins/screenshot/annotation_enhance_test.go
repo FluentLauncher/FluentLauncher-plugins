@@ -63,6 +63,22 @@ func TestAntiAliasedAnnotationsAndPenSmoothing(t *testing.T) {
 		})
 	}
 
+	// Even-width axis-aligned line must have zero half-pixel fuzzy fringe.
+	horiz, err := renderAnnotations(makeWhite(80, 40), []annotation{{kind: "line", points: []image.Point{{10, 20}, {70, 20}}, color: ink, width: 2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, y := range []int{18, 21} {
+		if c := horiz.RGBAAt(40, y); c.R != 255 || c.G != 255 || c.B != 255 {
+			t.Fatalf("even-width horizontal line leaked fuzzy fringe at y=%d: %v", y, c)
+		}
+	}
+	for _, y := range []int{19, 20} {
+		if c := horiz.RGBAAt(40, y); c != target {
+			t.Fatalf("even-width horizontal line core not solid at y=%d: %v", y, c)
+		}
+	}
+
 	// Pen smoothing anchors start/end and subdivides curves smoothly.
 	raw := []image.Point{{10, 10}, {40, 60}, {80, 20}, {120, 70}}
 	smoothed := smoothPenPoints(raw)
@@ -337,6 +353,23 @@ func TestAnnotationEnhanceVisualRender(t *testing.T) {
 				mode = "dark"
 			}
 			if err := savePNG(filepath.Join(dir, fmt.Sprintf("enhance-%s.png", mode)), shot, false); err != nil {
+				t.Fatal(err)
+			}
+			// Save a 4x nearest-neighbor zoom of the line, arrow tip, ellipse, and pen curve
+			// so individual anti-aliased edge pixels can be inspected directly.
+			cropRect := image.Rect(45, 50, 425, 235)
+			zoom := image.NewRGBA(image.Rect(0, 0, cropRect.Dx()*4, cropRect.Dy()*4))
+			for y := 0; y < cropRect.Dy(); y++ {
+				for x := 0; x < cropRect.Dx(); x++ {
+					c := shot.RGBAAt(cropRect.Min.X+x, cropRect.Min.Y+y)
+					for dy := 0; dy < 4; dy++ {
+						for dx := 0; dx < 4; dx++ {
+							zoom.SetRGBA(x*4+dx, y*4+dy, c)
+						}
+					}
+				}
+			}
+			if err := savePNG(filepath.Join(dir, fmt.Sprintf("enhance-%s-zoom4x.png", mode)), zoom, false); err != nil {
 				t.Fatal(err)
 			}
 		}

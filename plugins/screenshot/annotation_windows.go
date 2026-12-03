@@ -36,7 +36,8 @@ func (m annotation) drawPixels(surf *pixelSurface, clip image.Rectangle, source 
 	case "ellipse":
 		strokeAAEllipse(surf, clip, r, m.width, m.color)
 	case "line":
-		drawAASegment(surf, clip, float64(a.X)+0.5, float64(a.Y)+0.5, float64(b.X)+0.5, float64(b.Y)+0.5, float64(max(1, m.width)), m.color)
+		ax, ay, bx, by := alignAxisSegment(a, b, m.width)
+		drawAASegment(surf, clip, ax, ay, bx, by, float64(max(1, m.width)), m.color)
 	case "arrow":
 		drawAAArrow(surf, clip, a, b, m.width, m.color)
 	case "pen":

@@ -4,9 +4,54 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"math/bits"
 	"strconv"
 	"strings"
 )
+
+// Exact sRGB <-> linear-light lookup tables eliminate luminance beading ("roping")
+// along anti-aliased diagonal edges on both light and dark backgrounds.
+var (
+	srgbToLin [256]uint16
+	linToSrgb [4096]uint8
+)
+
+// Stratified 8x8 rotated-grid (N-rooks) subpixel offsets inside [-0.5, +0.5]^2.
+// All 64 x and 64 y coordinates fall in unique bins, giving 64-level exact
+// area coverage on boundary pixels while interior/exterior pixels fast-path in 1 check.
+var subpixelGrid [64]fpoint
+
+func init() {
+	for i := 0; i < 256; i++ {
+		c := float64(i) / 255.0
+		var l float64
+		if c <= 0.04045 {
+			l = c / 12.92
+		} else {
+			l = math.Pow((c+0.055)/1.055, 2.4)
+		}
+		srgbToLin[i] = uint16(math.Round(l * 4095.0))
+	}
+	for i := 0; i < 4096; i++ {
+		l := float64(i) / 4095.0
+		var c float64
+		if l <= 0.0031308 {
+			c = l * 12.92
+		} else {
+			c = 1.055*math.Pow(l, 1.0/2.4) - 0.055
+		}
+		linToSrgb[i] = uint8(min(255, max(0, int(math.Round(c*255.0)))))
+	}
+	k := 0
+	for row := 0; row < 8; row++ {
+		for col := 0; col < 8; col++ {
+			ox := (float64(col)+(float64(row)+0.5)/8.0)/8.0 - 0.5
+			oy := (float64(row)+(float64(7-col)+0.5)/8.0)/8.0 - 0.5
+			subpixelGrid[k] = fpoint{ox, oy}
+			k++
+		}
+	}
+}
 
 // pixelSurface wraps either an *image.RGBA (bgra=false) or a 32-bit top-down
 // Win32 DIB section (bgra=true) so live preview, layered recording overlay,
@@ -25,6 +70,14 @@ func rgbaSurface(img *image.RGBA) *pixelSurface {
 		stride: img.Stride,
 		bounds: img.Rect,
 	}
+}
+
+func blendLinearChannel(fg, bg uint8, a, inv uint32) uint8 {
+	l := (uint32(srgbToLin[fg])*a + uint32(srgbToLin[bg])*inv + 127) / 255
+	if l > 4095 {
+		l = 4095
+	}
+	return linToSrgb[l]
 }
 
 func (s *pixelSurface) blendPixel(x, y int, r, g, b, cov uint8) {
@@ -63,14 +116,14 @@ func (s *pixelSurface) blendPixel(x, y int, r, g, b, cov uint8) {
 	a := uint32(cov)
 	inv := 255 - a
 	if s.bgra {
-		s.pix[o] = uint8((uint32(b)*a + uint32(s.pix[o])*inv + 127) / 255)
-		s.pix[o+1] = uint8((uint32(g)*a + uint32(s.pix[o+1])*inv + 127) / 255)
-		s.pix[o+2] = uint8((uint32(r)*a + uint32(s.pix[o+2])*inv + 127) / 255)
+		s.pix[o] = blendLinearChannel(b, s.pix[o], a, inv)
+		s.pix[o+1] = blendLinearChannel(g, s.pix[o+1], a, inv)
+		s.pix[o+2] = blendLinearChannel(r, s.pix[o+2], a, inv)
 		s.pix[o+3] = 255
 	} else {
-		s.pix[o] = uint8((uint32(r)*a + uint32(s.pix[o])*inv + 127) / 255)
-		s.pix[o+1] = uint8((uint32(g)*a + uint32(s.pix[o+1])*inv + 127) / 255)
-		s.pix[o+2] = uint8((uint32(b)*a + uint32(s.pix[o+2])*inv + 127) / 255)
+		s.pix[o] = blendLinearChannel(r, s.pix[o], a, inv)
+		s.pix[o+1] = blendLinearChannel(g, s.pix[o+1], a, inv)
+		s.pix[o+2] = blendLinearChannel(b, s.pix[o+2], a, inv)
 		s.pix[o+3] = 255
 	}
 }
@@ -81,6 +134,18 @@ func (s *pixelSurface) blendAlpha(x, y int, c uint32, alpha uint8) {
 
 func unpackRGB(c uint32) (uint8, uint8, uint8) {
 	return uint8((c >> 16) & 255), uint8((c >> 8) & 255), uint8(c & 255)
+}
+
+const allSubpixels uint64 = ^uint64(0)
+
+func coverageFromBits(mask uint64) uint8 {
+	if mask == 0 {
+		return 0
+	}
+	if mask == allSubpixels {
+		return 255
+	}
+	return uint8((bits.OnesCount64(mask)*255 + 32) / 64)
 }
 
 func coverageFromDist(d float64) uint8 {
@@ -97,12 +162,12 @@ type fpoint struct {
 	x, y float64
 }
 
-func distPointToSegment(px, py, ax, ay, bx, by float64) float64 {
+func distPointToSegmentSq(px, py, ax, ay, bx, by float64) float64 {
 	vx, vy := bx-ax, by-ay
 	wx, wy := px-ax, py-ay
 	l2 := vx*vx + vy*vy
 	if l2 <= 1e-9 {
-		return math.Hypot(wx, wy)
+		return wx*wx + wy*wy
 	}
 	t := (wx*vx + wy*vy) / l2
 	if t < 0 {
@@ -110,37 +175,41 @@ func distPointToSegment(px, py, ax, ay, bx, by float64) float64 {
 	} else if t > 1 {
 		t = 1
 	}
-	return math.Hypot(px-(ax+t*vx), py-(ay+t*vy))
+	dx := px - (ax + t*vx)
+	dy := py - (ay + t*vy)
+	return dx*dx + dy*dy
 }
 
-// coverageMask accumulates max per-pixel coverage for composite shapes so
-// overlapping stroke joints and arrowheads never double-blend their AA fringes.
-type coverageMask struct {
+func distPointToSegment(px, py, ax, ay, bx, by float64) float64 {
+	return math.Sqrt(distPointToSegmentSq(px, py, ax, ay, bx, by))
+}
+
+// subpixelMask stores a 64-bit rotated-grid coverage bitmask per pixel so
+// overlapping curve segments and arrow shaft+head compose via exact CSG union
+// (bitwise OR) with razor-sharp subpixel edges and zero double-blending.
+type subpixelMask struct {
 	bounds image.Rectangle
-	data   []uint8
+	data   []uint64
 }
 
-func newCoverageMask(bounds image.Rectangle) *coverageMask {
+func newSubpixelMask(bounds image.Rectangle) *subpixelMask {
 	if bounds.Empty() {
 		return nil
 	}
-	return &coverageMask{
+	return &subpixelMask{
 		bounds: bounds,
-		data:   make([]uint8, bounds.Dx()*bounds.Dy()),
+		data:   make([]uint64, bounds.Dx()*bounds.Dy()),
 	}
 }
 
-func (m *coverageMask) setMax(x, y int, cov uint8) {
-	if cov == 0 || !image.Pt(x, y).In(m.bounds) {
+func (m *subpixelMask) orBits(x, y int, mask uint64) {
+	if mask == 0 || !image.Pt(x, y).In(m.bounds) {
 		return
 	}
-	i := (y-m.bounds.Min.Y)*m.bounds.Dx() + (x - m.bounds.Min.X)
-	if cov > m.data[i] {
-		m.data[i] = cov
-	}
+	m.data[(y-m.bounds.Min.Y)*m.bounds.Dx()+(x-m.bounds.Min.X)] |= mask
 }
 
-func (m *coverageMask) composite(s *pixelSurface, color uint32) {
+func (m *subpixelMask) composite(s *pixelSurface, color uint32) {
 	if m == nil {
 		return
 	}
@@ -149,16 +218,16 @@ func (m *coverageMask) composite(s *pixelSurface, color uint32) {
 	for y := m.bounds.Min.Y; y < m.bounds.Max.Y; y++ {
 		row := m.data[(y-m.bounds.Min.Y)*w:]
 		for x := 0; x < w; x++ {
-			if cov := row[x]; cov != 0 {
-				s.blendPixel(m.bounds.Min.X+x, y, r, g, b, cov)
+			if mask := row[x]; mask != 0 {
+				s.blendPixel(m.bounds.Min.X+x, y, r, g, b, coverageFromBits(mask))
 			}
 		}
 	}
 }
 
-// rasterSegmentInto visits only the tight scanline strip around a capsule
-// segment, keeping even full-screen diagonal strokes sub-millisecond.
-func rasterSegmentInto(clip image.Rectangle, ax, ay, bx, by, radius float64, emit func(x, y int, cov uint8)) {
+// rasterSegmentBits evaluates exact 64-sample rotated-grid coverage for a
+// round-capped capsule segment, using fast 1-sample rejection outside the 1px edge band.
+func rasterSegmentBits(clip image.Rectangle, ax, ay, bx, by, radius float64, emit func(x, y int, mask uint64)) {
 	pad := radius + 1.5
 	y0 := max(clip.Min.Y, int(math.Floor(min(ay, by)-pad)))
 	y1 := min(clip.Max.Y-1, int(math.Ceil(max(ay, by)+pad)))
@@ -173,14 +242,19 @@ func rasterSegmentInto(clip image.Rectangle, ax, ay, bx, by, radius float64, emi
 	dy := by - ay
 	dx := bx - ax
 	absDy := math.Abs(dy)
-	// For non-horizontal lines, tighten x bounds per scanline using the slope.
 	useSlope := absDy > 1.0 && math.Abs(dx) > 4.0
 	var xMargin float64
 	if useSlope {
 		segLen := math.Hypot(dx, dy)
-		// Horizontal half-extent at a given y for a capsule of half-width pad.
 		xMargin = pad*(segLen/absDy) + 2.0
 	}
+	r2 := radius * radius
+	innerR := radius - 0.72
+	outerR := radius + 0.72
+	innerR2 := innerR * innerR
+	outerR2 := outerR * outerR
+	hasInner := innerR > 0
+
 	for y := y0; y <= y1; y++ {
 		py := float64(y) + 0.5
 		rx0, rx1 := xMinBox, xMaxBox
@@ -196,12 +270,70 @@ func rasterSegmentInto(clip image.Rectangle, ax, ay, bx, by, radius float64, emi
 			rx1 = min(xMaxBox, int(math.Ceil(cx+xMargin)))
 		}
 		for x := rx0; x <= rx1; x++ {
-			d := distPointToSegment(float64(x)+0.5, py, ax, ay, bx, by) - radius
-			if cov := coverageFromDist(d); cov != 0 {
-				emit(x, y, cov)
+			px := float64(x) + 0.5
+			d2 := distPointToSegmentSq(px, py, ax, ay, bx, by)
+			if d2 >= outerR2 {
+				continue
+			}
+			if hasInner && d2 <= innerR2 {
+				emit(x, y, allSubpixels)
+				continue
+			}
+			var mask uint64
+			for k := 0; k < 64; k++ {
+				sp := subpixelGrid[k]
+				if distPointToSegmentSq(px+sp.x, py+sp.y, ax, ay, bx, by) <= r2 {
+					mask |= 1 << k
+				}
+			}
+			if mask != 0 {
+				emit(x, y, mask)
 			}
 		}
 	}
+}
+
+// alignAxisCoord snaps even-width axis-aligned strokes onto integer boundaries
+// so horizontal/vertical lines never pick up half-pixel fringes.
+func alignAxisSegment(a, b image.Point, width int) (ax, ay, bx, by float64) {
+	ax, ay = float64(a.X)+0.5, float64(a.Y)+0.5
+	bx, by = float64(b.X)+0.5, float64(b.Y)+0.5
+	if width%2 == 0 {
+		if a.Y == b.Y {
+			ay, by = float64(a.Y), float64(b.Y)
+		}
+		if a.X == b.X {
+			ax, bx = float64(a.X), float64(b.X)
+		}
+	}
+	return ax, ay, bx, by
+}
+
+// halfPlaneBoxArea returns the exact covered area [0,1] of the unit pixel square
+// [-0.5, +0.5]^2 on the negative side of a line with unit normal (nx, ny) at
+// signed distance d from the pixel center (equivalent to infinite supersampling).
+func halfPlaneBoxArea(d, nx, ny float64) float64 {
+	ax, ay := math.Abs(nx), math.Abs(ny)
+	if ax < ay {
+		ax, ay = ay, ax
+	}
+	h := 0.5 * (ax + ay)
+	if d <= -h {
+		return 1.0
+	}
+	if d >= h {
+		return 0.0
+	}
+	k := 0.5 * (ax - ay)
+	if d >= -k && d <= k {
+		return 0.5 - d/ax
+	}
+	if d > k {
+		t := h - d
+		return (t * t) / (2.0 * ax * ay)
+	}
+	t := h + d
+	return 1.0 - (t*t)/(2.0*ax*ay)
 }
 
 func drawAASegment(s *pixelSurface, clip image.Rectangle, ax, ay, bx, by, width float64, color uint32) {
@@ -211,9 +343,87 @@ func drawAASegment(s *pixelSurface, clip image.Rectangle, ax, ay, bx, by, width 
 	}
 	r, g, b := unpackRGB(color)
 	radius := max(0.5, width*0.5)
-	rasterSegmentInto(clip, ax, ay, bx, by, radius, func(x, y int, cov uint8) {
-		s.blendPixel(x, y, r, g, b, cov)
-	})
+	dx, dy := bx-ax, by-ay
+	segLen := math.Hypot(dx, dy)
+	if segLen < 1.5 {
+		fillAACircle(s, clip, ax, ay, radius, color)
+		return
+	}
+	ux, uy := dx/segLen, dy/segLen
+	nx, ny := -uy, ux
+	pad := radius + 1.5
+	y0 := max(clip.Min.Y, int(math.Floor(min(ay, by)-pad)))
+	y1 := min(clip.Max.Y-1, int(math.Ceil(max(ay, by)+pad)))
+	if y0 > y1 {
+		return
+	}
+	xMinBox := max(clip.Min.X, int(math.Floor(min(ax, bx)-pad)))
+	xMaxBox := min(clip.Max.X-1, int(math.Ceil(max(ax, bx)+pad)))
+	if xMinBox > xMaxBox {
+		return
+	}
+	absDy := math.Abs(dy)
+	useSlope := absDy > 1.0 && math.Abs(dx) > 4.0
+	var xMargin float64
+	if useSlope {
+		xMargin = pad*(segLen/absDy) + 2.0
+	}
+	r2 := radius * radius
+	outerR2 := (radius + 0.75) * (radius + 0.75)
+	innerR := radius - 0.75
+	innerR2 := innerR * innerR
+	hasInner := innerR > 0
+	capMargin := 0.75
+
+	for y := y0; y <= y1; y++ {
+		py := float64(y) + 0.5
+		rx0, rx1 := xMinBox, xMaxBox
+		if useSlope {
+			t := (py - ay) / dy
+			if t < 0 {
+				t = 0
+			} else if t > 1 {
+				t = 1
+			}
+			cx := ax + t*dx
+			rx0 = max(xMinBox, int(math.Floor(cx-xMargin)))
+			rx1 = min(xMaxBox, int(math.Ceil(cx+xMargin)))
+		}
+		for x := rx0; x <= rx1; x++ {
+			px := float64(x) + 0.5
+			vx, vy := px-ax, py-ay
+			proj := vx*ux + vy*uy
+			// Interior of the straight segment: exact analytical 256-level box coverage!
+			if proj >= capMargin && proj <= segLen-capMargin {
+				sd := vx*nx + vy*ny
+				area := halfPlaneBoxArea(sd-radius, nx, ny) - halfPlaneBoxArea(sd+radius, nx, ny)
+				if area > 0 {
+					cov := uint8(min(255, max(0, int(math.Round(area*255.0)))))
+					s.blendPixel(x, y, r, g, b, cov)
+				}
+				continue
+			}
+			// Round endcaps: exact 16-sample rotated-grid coverage.
+			d2 := distPointToSegmentSq(px, py, ax, ay, bx, by)
+			if d2 >= outerR2 {
+				continue
+			}
+			if hasInner && d2 <= innerR2 {
+				s.blendPixel(x, y, r, g, b, 255)
+				continue
+			}
+			hits := 0
+			for k := 0; k < 64; k++ {
+				sp := subpixelGrid[k]
+				if distPointToSegmentSq(px+sp.x, py+sp.y, ax, ay, bx, by) <= r2 {
+					hits++
+				}
+			}
+			if hits > 0 {
+				s.blendPixel(x, y, r, g, b, uint8((hits*255+32)/64))
+			}
+		}
+	}
 }
 
 func fillAACircle(s *pixelSurface, clip image.Rectangle, cx, cy, radius float64, color uint32) {
@@ -227,13 +437,34 @@ func fillAACircle(s *pixelSurface, clip image.Rectangle, cx, cy, radius float64,
 	y0 := max(clip.Min.Y, int(math.Floor(cy-pad)))
 	y1 := min(clip.Max.Y-1, int(math.Ceil(cy+pad)))
 	r, g, b := unpackRGB(color)
+	r2 := radius * radius
+	innerR := radius - 0.72
+	outerR := radius + 0.72
+	innerR2 := innerR * innerR
+	outerR2 := outerR * outerR
+	hasInner := innerR > 0
 	for y := y0; y <= y1; y++ {
 		dy := float64(y) + 0.5 - cy
 		for x := x0; x <= x1; x++ {
 			dx := float64(x) + 0.5 - cx
-			d := math.Hypot(dx, dy) - radius
-			if cov := coverageFromDist(d); cov != 0 {
-				s.blendPixel(x, y, r, g, b, cov)
+			d2 := dx*dx + dy*dy
+			if d2 >= outerR2 {
+				continue
+			}
+			if hasInner && d2 <= innerR2 {
+				s.blendPixel(x, y, r, g, b, 255)
+				continue
+			}
+			hits := 0
+			for k := 0; k < 64; k++ {
+				sp := subpixelGrid[k]
+				sx, sy := dx+sp.x, dy+sp.y
+				if sx*sx+sy*sy <= r2 {
+					hits++
+				}
+			}
+			if hits > 0 {
+				s.blendPixel(x, y, r, g, b, uint8((hits*255+32)/64))
 			}
 		}
 	}
@@ -245,19 +476,43 @@ func strokeAACircle(s *pixelSurface, clip image.Rectangle, cx, cy, radius, width
 		return
 	}
 	half := max(0.5, width*0.5)
-	pad := radius + half + 1.5
+	rOut := radius + half
+	rIn := max(0.0, radius-half)
+	pad := rOut + 1.5
 	x0 := max(clip.Min.X, int(math.Floor(cx-pad)))
 	x1 := min(clip.Max.X-1, int(math.Ceil(cx+pad)))
 	y0 := max(clip.Min.Y, int(math.Floor(cy-pad)))
 	y1 := min(clip.Max.Y-1, int(math.Ceil(cy+pad)))
 	r, g, b := unpackRGB(color)
+	rOut2, rIn2 := rOut*rOut, rIn*rIn
+	bandOuter := rOut + 0.72
+	bandInner := max(0.0, rIn-0.72)
+	solidOuter := rOut - 0.72
+	solidInner := rIn + 0.72
+	hasSolid := solidOuter > solidInner
 	for y := y0; y <= y1; y++ {
 		dy := float64(y) + 0.5 - cy
 		for x := x0; x <= x1; x++ {
 			dx := float64(x) + 0.5 - cx
-			d := math.Abs(math.Hypot(dx, dy)-radius) - half
-			if cov := coverageFromDist(d); cov != 0 {
-				s.blendPixel(x, y, r, g, b, cov)
+			dist := math.Hypot(dx, dy)
+			if dist >= bandOuter || (rIn > 0 && dist <= bandInner) {
+				continue
+			}
+			if hasSolid && dist <= solidOuter && dist >= solidInner {
+				s.blendPixel(x, y, r, g, b, 255)
+				continue
+			}
+			hits := 0
+			for k := 0; k < 64; k++ {
+				sp := subpixelGrid[k]
+				sx, sy := dx+sp.x, dy+sp.y
+				d2 := sx*sx + sy*sy
+				if d2 <= rOut2 && (rIn == 0 || d2 >= rIn2) {
+					hits++
+				}
+			}
+			if hits > 0 {
+				s.blendPixel(x, y, r, g, b, uint8((hits*255+32)/64))
 			}
 		}
 	}
@@ -303,58 +558,92 @@ func fillAARect(s *pixelSurface, clip image.Rectangle, r image.Rectangle, color 
 	}
 }
 
-// strokeAAEllipse rasterizes an anti-aliased ellipse outline inset to fit r.
+// strokeAAEllipse rasterizes an ellipse outline inset cleanly inside r using
+// exact outer/inner ellipse 16-sample supersampling on boundary pixels.
 func strokeAAEllipse(s *pixelSurface, clip image.Rectangle, r image.Rectangle, width int, color uint32) {
 	clip = clip.Intersect(s.bounds)
 	if clip.Empty() || r.Empty() {
 		return
 	}
-	half := max(0.5, float64(max(1, width))*0.5)
+	w := float64(max(1, width))
 	cx := float64(r.Min.X+r.Max.X) * 0.5
 	cy := float64(r.Min.Y+r.Max.Y) * 0.5
-	rx := max(0.5, float64(r.Dx())*0.5-half)
-	ry := max(0.5, float64(r.Dy())*0.5-half)
-	pad := half + 1.5
-	x0 := max(clip.Min.X, int(math.Floor(cx-rx-pad)))
-	x1 := min(clip.Max.X-1, int(math.Ceil(cx+rx+pad)))
-	y0 := max(clip.Min.Y, int(math.Floor(cy-ry-pad)))
-	y1 := min(clip.Max.Y-1, int(math.Ceil(cy+ry+pad)))
+	rxOut := max(0.5, float64(r.Dx())*0.5)
+	ryOut := max(0.5, float64(r.Dy())*0.5)
+	rxIn := rxOut - w
+	ryIn := ryOut - w
+	solidCenter := rxIn <= 0.5 || ryIn <= 0.5
+
+	x0 := max(clip.Min.X, int(math.Floor(cx-rxOut-1.5)))
+	x1 := min(clip.Max.X-1, int(math.Ceil(cx+rxOut+1.5)))
+	y0 := max(clip.Min.Y, int(math.Floor(cy-ryOut-1.5)))
+	y1 := min(clip.Max.Y-1, int(math.Ceil(cy+ryOut+1.5)))
 	red, green, blue := unpackRGB(color)
-	invRx2 := 1.0 / (rx * rx)
-	invRy2 := 1.0 / (ry * ry)
-	// Fast path for tiny ellipses: solid fill inside outer ellipse.
-	solidCenter := rx <= half || ry <= half
+
+	invRxOut2 := 1.0 / (rxOut * rxOut)
+	invRyOut2 := 1.0 / (ryOut * ryOut)
+	var invRxIn2, invRyIn2 float64
+	if !solidCenter {
+		invRxIn2 = 1.0 / (rxIn * rxIn)
+		invRyIn2 = 1.0 / (ryIn * ryIn)
+	}
+	// Quick conservative outer/inner rejection ellipses (expanded by 1.2px).
+	rxFar, ryFar := rxOut+1.2, ryOut+1.2
+	invRxFar2, invRyFar2 := 1.0/(rxFar*rxFar), 1.0/(ryFar*ryFar)
+	hasHoleSkip := !solidCenter && rxIn > 1.5 && ryIn > 1.5
+	var invRxHole2, invRyHole2 float64
+	if hasHoleSkip {
+		rxHole, ryHole := rxIn-1.2, ryIn-1.2
+		invRxHole2, invRyHole2 = 1.0/(rxHole*rxHole), 1.0/(ryHole*ryHole)
+	}
+	rxSolidOut, rySolidOut := rxOut-0.8, ryOut-0.8
+	hasSolidBand := rxSolidOut > 0.5 && rySolidOut > 0.5
+	var invRxSolidOut2, invRySolidOut2 float64
+	if hasSolidBand {
+		invRxSolidOut2, invRySolidOut2 = 1.0/(rxSolidOut*rxSolidOut), 1.0/(rySolidOut*rySolidOut)
+	}
+	var invRxSolidIn2, invRySolidIn2 float64
+	if !solidCenter {
+		rxSolidIn, rySolidIn := rxIn+0.8, ryIn+0.8
+		invRxSolidIn2, invRySolidIn2 = 1.0/(rxSolidIn*rxSolidIn), 1.0/(rySolidIn*rySolidIn)
+	}
+
 	for y := y0; y <= y1; y++ {
 		dy := float64(y) + 0.5 - cy
+		dy2 := dy * dy
 		for x := x0; x <= x1; x++ {
 			dx := float64(x) + 0.5 - cx
-			// Gradient-normalized implicit distance to ellipse boundary.
-			f := dx*dx*invRx2 + dy*dy*invRy2 - 1.0
-			gx := 2.0 * dx * invRx2
-			gy := 2.0 * dy * invRy2
-			grad := math.Hypot(gx, gy)
-			var sd float64
-			if grad < 1e-6 {
-				sd = -min(rx, ry)
-			} else {
-				sd = f / grad
+			dx2 := dx * dx
+			if dx2*invRxFar2+dy2*invRyFar2 > 1.0 {
+				continue
 			}
-			var dist float64
-			if solidCenter {
-				dist = sd - half
-			} else {
-				dist = math.Abs(sd) - half
+			if hasHoleSkip && dx2*invRxHole2+dy2*invRyHole2 < 1.0 {
+				continue
 			}
-			if cov := coverageFromDist(dist); cov != 0 {
-				s.blendPixel(x, y, red, green, blue, cov)
+			if hasSolidBand && dx2*invRxSolidOut2+dy2*invRySolidOut2 <= 1.0 &&
+				(solidCenter || dx2*invRxSolidIn2+dy2*invRySolidIn2 >= 1.0) {
+				s.blendPixel(x, y, red, green, blue, 255)
+				continue
+			}
+			hits := 0
+			for k := 0; k < 64; k++ {
+				sp := subpixelGrid[k]
+				sx, sy := dx+sp.x, dy+sp.y
+				sx2, sy2 := sx*sx, sy*sy
+				if sx2*invRxOut2+sy2*invRyOut2 <= 1.0 && (solidCenter || sx2*invRxIn2+sy2*invRyIn2 >= 1.0) {
+					hits++
+				}
+			}
+			if hits > 0 {
+				s.blendPixel(x, y, red, green, blue, uint8((hits*255+32)/64))
 			}
 		}
 	}
 }
 
-// smoothPenPoints turns raw mouse coordinates into a smooth quadratic midpoint
-// Bezier polyline while keeping start and end anchored exactly at the user's
-// first and last points.
+// smoothPenPoints filters mouse staircase micro-jitter, applies corner-preserving
+// Laplacian smoothing, and subdivides via quadratic midpoint Bezier curves while
+// keeping start and end anchored at the user's exact endpoints.
 func smoothPenPoints(pts []image.Point) []fpoint {
 	n := len(pts)
 	if n == 0 {
@@ -363,14 +652,12 @@ func smoothPenPoints(pts []image.Point) []fpoint {
 	if n == 1 {
 		return []fpoint{{float64(pts[0].X) + 0.5, float64(pts[0].Y) + 0.5}}
 	}
-	// First collapse consecutive duplicates and tiny 1px staircase jitter while
-	// keeping the endpoints exact.
 	filtered := make([]fpoint, 0, n)
 	filtered = append(filtered, fpoint{float64(pts[0].X) + 0.5, float64(pts[0].Y) + 0.5})
 	for i := 1; i < n-1; i++ {
 		p := fpoint{float64(pts[i].X) + 0.5, float64(pts[i].Y) + 0.5}
 		prev := filtered[len(filtered)-1]
-		if math.Hypot(p.x-prev.x, p.y-prev.y) >= 2.2 {
+		if math.Hypot(p.x-prev.x, p.y-prev.y) >= 3.2 {
 			filtered = append(filtered, p)
 		}
 	}
@@ -383,17 +670,41 @@ func smoothPenPoints(pts []image.Point) []fpoint {
 	if len(filtered) <= 2 {
 		return filtered
 	}
-	out := make([]fpoint, 0, len(filtered)*4)
-	out = append(out, filtered[0])
-	// Segment from P0 to midpoint(P0, P1).
-	prevMid := fpoint{(filtered[0].x + filtered[1].x) * 0.5, (filtered[0].y + filtered[1].y) * 0.5}
+	// Two light corner-preserving smoothing passes remove integer-pixel mouse wobble
+	// while preserving intentional sharp turns (e.g. checkmarks or 'Z').
+	smoothed := append([]fpoint(nil), filtered...)
+	scratch := make([]fpoint, len(filtered))
+	for pass := 0; pass < 2; pass++ {
+		copy(scratch, smoothed)
+		for i := 1; i < len(smoothed)-1; i++ {
+			a, b, c := smoothed[i-1], smoothed[i], smoothed[i+1]
+			v1x, v1y := b.x-a.x, b.y-a.y
+			v2x, v2y := c.x-b.x, c.y-b.y
+			l1, l2 := math.Hypot(v1x, v1y), math.Hypot(v2x, v2y)
+			if l1 > 1e-6 && l2 > 1e-6 {
+				cosTurn := (v1x*v2x + v1y*v2y) / (l1 * l2)
+				if cosTurn < 0.35 {
+					continue // sharp intentional corner (> ~70 deg)
+				}
+			}
+			scratch[i] = fpoint{
+				x: 0.25*a.x + 0.5*b.x + 0.25*c.x,
+				y: 0.25*a.y + 0.5*b.y + 0.25*c.y,
+			}
+		}
+		copy(smoothed, scratch)
+	}
+
+	out := make([]fpoint, 0, len(smoothed)*5)
+	out = append(out, smoothed[0])
+	prevMid := fpoint{(smoothed[0].x + smoothed[1].x) * 0.5, (smoothed[0].y + smoothed[1].y) * 0.5}
 	out = append(out, prevMid)
-	for i := 1; i < len(filtered)-1; i++ {
-		ctrl := filtered[i]
-		nextMid := fpoint{(ctrl.x + filtered[i+1].x) * 0.5, (ctrl.y + filtered[i+1].y) * 0.5}
+	for i := 1; i < len(smoothed)-1; i++ {
+		ctrl := smoothed[i]
+		nextMid := fpoint{(ctrl.x + smoothed[i+1].x) * 0.5, (ctrl.y + smoothed[i+1].y) * 0.5}
 		chord := math.Hypot(nextMid.x-prevMid.x, nextMid.y-prevMid.y)
 		ctrlLen := math.Hypot(ctrl.x-prevMid.x, ctrl.y-prevMid.y) + math.Hypot(nextMid.x-ctrl.x, nextMid.y-ctrl.y)
-		steps := max(2, min(16, int(math.Ceil(max(chord, ctrlLen)/2.5))))
+		steps := max(3, min(20, int(math.Ceil(max(chord, ctrlLen)/1.8))))
 		for step := 1; step <= steps; step++ {
 			t := float64(step) / float64(steps)
 			u := 1.0 - t
@@ -403,7 +714,7 @@ func smoothPenPoints(pts []image.Point) []fpoint {
 		}
 		prevMid = nextMid
 	}
-	out = append(out, filtered[len(filtered)-1])
+	out = append(out, smoothed[len(smoothed)-1])
 	return out
 }
 
@@ -433,24 +744,38 @@ func drawAAPen(s *pixelSurface, clip image.Rectangle, raw []image.Point, offset 
 	if box.Empty() {
 		return
 	}
-	// Use a tight coverage mask for seamless joints up to 4M pixels (~4MB).
-	if int64(box.Dx())*int64(box.Dy()) <= 4_000_000 {
-		mask := newCoverageMask(box)
+	// Exact 64-bit subpixel union mask up to 1M pixels (~8MB).
+	if int64(box.Dx())*int64(box.Dy()) <= 1_000_000 {
+		mask := newSubpixelMask(box)
 		for i := 1; i < len(pts); i++ {
-			rasterSegmentInto(box, pts[i-1].x, pts[i-1].y, pts[i].x, pts[i].y, radius, mask.setMax)
+			rasterSegmentBits(box, pts[i-1].x, pts[i-1].y, pts[i].x, pts[i].y, radius, mask.orBits)
 		}
 		mask.composite(s, color)
 		return
 	}
 	red, green, blue := unpackRGB(color)
 	for i := 1; i < len(pts); i++ {
-		rasterSegmentInto(box, pts[i-1].x, pts[i-1].y, pts[i].x, pts[i].y, radius, func(x, y int, cov uint8) {
-			s.blendPixel(x, y, red, green, blue, cov)
+		rasterSegmentBits(box, pts[i-1].x, pts[i-1].y, pts[i].x, pts[i].y, radius, func(x, y int, mask uint64) {
+			s.blendPixel(x, y, red, green, blue, coverageFromBits(mask))
 		})
 	}
 }
 
-// pointInPolySignedDist computes signed distance to a simple convex/star polygon
+func pointInPolygon(px, py float64, verts []fpoint) bool {
+	n := len(verts)
+	inside := false
+	for i, j := 0, n-1; i < n; j, i = i, i+1 {
+		a, b := verts[j], verts[i]
+		if (a.y > py) != (b.y > py) {
+			if px < a.x+(py-a.y)*(b.x-a.x)/(b.y-a.y) {
+				inside = !inside
+			}
+		}
+	}
+	return inside
+}
+
+// polygonSignedDist computes signed distance to a simple convex/star polygon
 // (negative inside, positive outside) using exact edge distances + winding.
 func polygonSignedDist(px, py float64, verts []fpoint) float64 {
 	n := len(verts)
@@ -474,15 +799,14 @@ func polygonSignedDist(px, py float64, verts []fpoint) float64 {
 	return minDist
 }
 
-// drawAAArrow draws a sleek anti-aliased arrow (smooth shaft + filled barbed
-// arrowhead) composited through a single coverage mask for seamless junctions.
+// drawAAArrow draws a crisp arrow (axis-aligned when horizontal/vertical + sharp
+// filled barbed arrowhead) composited through an exact 16-sample subpixel mask.
 func drawAAArrow(s *pixelSurface, clip image.Rectangle, a, b image.Point, width int, color uint32) {
 	clip = clip.Intersect(s.bounds)
 	if clip.Empty() {
 		return
 	}
-	ax, ay := float64(a.X)+0.5, float64(a.Y)+0.5
-	bx, by := float64(b.X)+0.5, float64(b.Y)+0.5
+	ax, ay, bx, by := alignAxisSegment(a, b, width)
 	dx, dy := bx-ax, by-ay
 	dist := math.Hypot(dx, dy)
 	radius := max(0.75, float64(max(1, width))*0.5)
@@ -514,7 +838,7 @@ func drawAAArrow(s *pixelSurface, clip image.Rectangle, a, b image.Point, width 
 		return
 	}
 	shaftEnd := fpoint{bx - ux*(notchLen*0.92), by - uy*(notchLen*0.92)}
-	rasterHead := func(emit func(x, y int, cov uint8)) {
+	rasterHead := func(emit func(x, y int, mask uint64)) {
 		hx0 := max(box.Min.X, int(math.Floor(min(tip.x, min(left.x, right.x))-2)))
 		hx1 := min(box.Max.X-1, int(math.Ceil(max(tip.x, max(left.x, right.x))+2)))
 		hy0 := max(box.Min.Y, int(math.Floor(min(tip.y, min(left.y, right.y))-2)))
@@ -522,26 +846,41 @@ func drawAAArrow(s *pixelSurface, clip image.Rectangle, a, b image.Point, width 
 		for y := hy0; y <= hy1; y++ {
 			py := float64(y) + 0.5
 			for x := hx0; x <= hx1; x++ {
-				d := polygonSignedDist(float64(x)+0.5, py, head)
-				if cov := coverageFromDist(d); cov != 0 {
-					emit(x, y, cov)
+				px := float64(x) + 0.5
+				d := polygonSignedDist(px, py, head)
+				if d >= 0.75 {
+					continue
+				}
+				if d <= -0.75 {
+					emit(x, y, allSubpixels)
+					continue
+				}
+				var mask uint64
+				for k := 0; k < 64; k++ {
+					sp := subpixelGrid[k]
+					if pointInPolygon(px+sp.x, py+sp.y, head) {
+						mask |= 1 << k
+					}
+				}
+				if mask != 0 {
+					emit(x, y, mask)
 				}
 			}
 		}
 	}
-	if int64(box.Dx())*int64(box.Dy()) <= 4_000_000 {
-		mask := newCoverageMask(box)
+	if int64(box.Dx())*int64(box.Dy()) <= 1_000_000 {
+		mask := newSubpixelMask(box)
 		if dist > notchLen*0.5 {
-			rasterSegmentInto(box, ax, ay, shaftEnd.x, shaftEnd.y, radius, mask.setMax)
+			rasterSegmentBits(box, ax, ay, shaftEnd.x, shaftEnd.y, radius, mask.orBits)
 		}
-		rasterHead(mask.setMax)
+		rasterHead(mask.orBits)
 		mask.composite(s, color)
 		return
 	}
 	red, green, blue := unpackRGB(color)
-	emit := func(x, y int, cov uint8) { s.blendPixel(x, y, red, green, blue, cov) }
+	emit := func(x, y int, mask uint64) { s.blendPixel(x, y, red, green, blue, coverageFromBits(mask)) }
 	if dist > notchLen*0.5 {
-		rasterSegmentInto(box, ax, ay, shaftEnd.x, shaftEnd.y, radius, emit)
+		rasterSegmentBits(box, ax, ay, shaftEnd.x, shaftEnd.y, radius, emit)
 	}
 	rasterHead(emit)
 }

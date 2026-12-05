@@ -21,7 +21,10 @@ import (
 	"github.com/FluentLauncher/FluentLauncher-plugins/sdk"
 )
 
-const defaultDebounceDelay = 350 * time.Millisecond
+const (
+	defaultDebounceDelay    = 200 * time.Millisecond
+	queryTranslateBudget    = 950 * time.Millisecond
+)
 
 type cachedResultMeta struct {
 	Word            string
@@ -60,12 +63,16 @@ type englishPlugin struct {
 
 	metaMu  sync.RWMutex
 	metaMap map[string]cachedResultMeta
+
+	viewsMu sync.Mutex
+	views   map[string]*viewSessionState
 }
 
 func newEnglishPlugin() *englishPlugin {
 	dataDir := fallbackDataDir()
 	cacheDir := fallbackCacheDir()
-	return &englishPlugin{
+	edgeTr := translate.NewEdgeTranslator()
+	p := &englishPlugin{
 		cfg:       defaultConfig(),
 		dataDir:   dataDir,
 		cacheDir:  cacheDir,
@@ -73,13 +80,19 @@ func newEnglishPlugin() *englishPlugin {
 		nowFn:     time.Now,
 		localDict: dict.NewLocalDict(),
 		freeDict:  dict.NewFreeDictClient(),
-		edgeTr:    translate.NewEdgeTranslator(),
+		edgeTr:    edgeTr,
 		googleTr:  translate.NewGoogleTranslator(),
 		cache:     translate.NewCache(cacheDir),
 		store:     vocab.NewStore(dataDir),
 		player:    audio.NewPlayer(cacheDir),
 		metaMap:   make(map[string]cachedResultMeta),
 	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		edgeTr.Warmup(ctx)
+	}()
+	return p
 }
 
 // SetHost implements pluginsdk.HostAware.
@@ -184,6 +197,13 @@ func (p *englishPlugin) Query(ctx context.Context, q pluginsdk.Query) ([]plugins
 
 	switch kw {
 	case "fy":
+		if translate.IsSingleWord(text) {
+			if ld := p.currentLocalDict(); ld.Wait(ctx) == nil {
+				if res := ld.Lookup(text); res.Exact != nil || res.Lemma != nil {
+					return p.queryWord(ctx, text, cfg)
+				}
+			}
+		}
 		return p.queryTranslate(ctx, text, cfg)
 	case "en":
 		if text == "" || strings.EqualFold(text, "r") || strings.EqualFold(text, "review") {
@@ -233,10 +253,33 @@ func (p *englishPlugin) queryReview(ctx context.Context, cfg Config) ([]pluginsd
 		summaryPreview = fmt.Sprintf("SM-2 碎片复习队列：当前展示前 %d 条到期生词（共 %d 条到期，总词库 %d 条）。\n可在当前条目直接导出 CSV 或 Anki TSV。", len(dueItems), dueCount, total)
 	}
 
-	summaryActions := []pluginsdk.Action{
-		{ID: "export:csv", Title: "导出 CSV", Kind: pluginsdk.KindInvoke},
-		{ID: "export:anki", Title: "导出 Anki TSV", Kind: pluginsdk.KindInvoke},
+	summaryActions := []pluginsdk.Action{}
+	if p.supportsViews() {
+		summaryActions = append(summaryActions,
+			pluginsdk.Action{
+				ID:    "view:review",
+				Title: "打开生词闪卡复习页",
+				Kind:  pluginsdk.KindOpenView,
+				Value: encodeOpenViewAction(viewTabReview, nil, false),
+			},
+			pluginsdk.Action{
+				ID:    "view:window",
+				Title: "在独立窗口打开英语学习空间",
+				Kind:  pluginsdk.KindOpenView,
+				Value: encodeOpenViewAction(viewTabReview, nil, true),
+			},
+			pluginsdk.Action{
+				ID:    "view:notebook",
+				Title: "打开生词本管理",
+				Kind:  pluginsdk.KindOpenView,
+				Value: encodeOpenViewAction(viewTabNotebook, nil, false),
+			},
+		)
 	}
+	summaryActions = append(summaryActions,
+		pluginsdk.Action{ID: "export:csv", Title: "导出 CSV", Kind: pluginsdk.KindInvoke},
+		pluginsdk.Action{ID: "export:anki", Title: "导出 Anki TSV", Kind: pluginsdk.KindInvoke},
+	)
 	results = append(results, pluginsdk.Result{
 		ID:          "review:summary",
 		Title:       summaryTitle,
@@ -417,18 +460,35 @@ func (p *englishPlugin) queryWord(ctx context.Context, word string, cfg Config) 
 			saveTitle = "更新生词本（已收藏）"
 		}
 
-		actions := []pluginsdk.Action{
-			{ID: "vocab:save", Title: saveTitle, Kind: pluginsdk.KindInvoke},
-			{ID: "detail:enrich", Title: "联网获取详细例句与发音", Kind: pluginsdk.KindInvoke},
-			{ID: "audio:play", Title: "播放发音", Kind: pluginsdk.KindInvoke},
-			{ID: "copy:trans", Title: "复制释义", Kind: pluginsdk.KindCopyText, Value: copyText},
-			{
+		actions := make([]pluginsdk.Action, 0, 7)
+		if p.supportsViews() {
+			actions = append(actions,
+				pluginsdk.Action{
+					ID:    "view:dict",
+					Title: "打开查词详情页（发音 / 例句 / 收藏）",
+					Kind:  pluginsdk.KindOpenView,
+					Value: encodeOpenViewAction(viewTabDict, map[string]string{"word": e.Lower}, false),
+				},
+				pluginsdk.Action{
+					ID:    "view:dict-window",
+					Title: "在独立窗口查词",
+					Kind:  pluginsdk.KindOpenView,
+					Value: encodeOpenViewAction(viewTabDict, map[string]string{"word": e.Lower}, true),
+				},
+			)
+		}
+		actions = append(actions,
+			pluginsdk.Action{ID: "vocab:save", Title: saveTitle, Kind: pluginsdk.KindInvoke},
+			pluginsdk.Action{ID: "detail:enrich", Title: "联网获取详细例句与发音", Kind: pluginsdk.KindInvoke},
+			pluginsdk.Action{ID: "audio:play", Title: "播放发音", Kind: pluginsdk.KindInvoke},
+			pluginsdk.Action{ID: "copy:trans", Title: "复制释义", Kind: pluginsdk.KindCopyText, Value: copyText},
+			pluginsdk.Action{
 				ID:    "open:cambridge",
 				Title: "打开剑桥词典",
 				Kind:  pluginsdk.KindOpenURL,
 				Value: "https://dictionary.cambridge.org/dictionary/english-chinese-simplified/" + url.PathEscape(e.Lower),
 			},
-		}
+		)
 
 		p.putMeta(resID, cachedResultMeta{
 			Word:           e.Word,
@@ -456,13 +516,29 @@ func (p *englishPlugin) queryWord(ctx context.Context, word string, cfg Config) 
 
 func (p *englishPlugin) queryTranslate(ctx context.Context, text string, cfg Config) ([]pluginsdk.Result, error) {
 	if text == "" {
+		actions := []pluginsdk.Action{}
+		if p.supportsViews() {
+			actions = append(actions,
+				pluginsdk.Action{
+					ID:    "view:translate",
+					Title: "打开整句翻译页面（多行输入 / 异步翻译）",
+					Kind:  pluginsdk.KindOpenView,
+					Value: encodeOpenViewAction(viewTabTranslate, nil, false),
+				},
+				pluginsdk.Action{
+					ID:    "view:translate-window",
+					Title: "在独立窗口打开翻译",
+					Kind:  pluginsdk.KindOpenView,
+					Value: encodeOpenViewAction(viewTabTranslate, nil, true),
+				},
+			)
+		}
+		actions = append(actions, pluginsdk.Action{ID: "copy:help", Title: "复制示例", Kind: pluginsdk.KindCopyText, Value: "fy We will implement the new feature tomorrow."})
 		return []pluginsdk.Result{{
 			ID:       "trans:help",
-			Title:    "输入 fy <英文或中文句子> 进行双语翻译",
-			Subtitle: fmt.Sprintf("当前线上翻译模式：%s（支持中英自动互译，350ms 防抖与本地缓存）", cfg.TranslateProvider),
-			Actions: []pluginsdk.Action{
-				{ID: "copy:help", Title: "复制示例", Kind: pluginsdk.KindCopyText, Value: "fy We will implement the new feature tomorrow."},
-			},
+			Title:    "输入 fy <英文或中文句子> 进行双语翻译（回车打开独立翻译页）",
+			Subtitle: fmt.Sprintf("当前线上翻译模式：%s（支持多行异步翻译与一键朗读）", cfg.TranslateProvider),
+			Actions:  actions,
 		}}, nil
 	}
 
@@ -484,7 +560,12 @@ func (p *englishPlugin) queryTranslate(ctx context.Context, text string, cfg Con
 		return nil, err
 	}
 
-	entry, err := tr.Translate(ctx, translate.Request{
+	// Bound online request duration inside the launcher's 1500ms query timeout
+	// so slow networks return a helpful card instead of pausing the plugin.
+	reqCtx, cancel := context.WithTimeout(ctx, queryTranslateBudget)
+	defer cancel()
+
+	entry, err := tr.Translate(reqCtx, translate.Request{
 		Text: text,
 		From: from,
 		To:   to,
@@ -496,6 +577,34 @@ func (p *englishPlugin) queryTranslate(ctx context.Context, text string, cfg Con
 		var miss *translate.MissingCredentialsError
 		if errors.As(err, &miss) {
 			return p.buildTranslateConfigErrorResult(text, err), nil
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			actions := []pluginsdk.Action{}
+			if p.supportsViews() {
+				actions = append(actions,
+					pluginsdk.Action{
+						ID:    "view:translate",
+						Title: "在翻译页面中继续异步翻译",
+						Kind:  pluginsdk.KindOpenView,
+						Value: encodeOpenViewAction(viewTabTranslate, map[string]string{"text": text}, false),
+					},
+					pluginsdk.Action{
+						ID:    "view:translate-window",
+						Title: "在独立窗口翻译",
+						Kind:  pluginsdk.KindOpenView,
+						Value: encodeOpenViewAction(viewTabTranslate, map[string]string{"text": text}, true),
+					},
+				)
+			}
+			actions = append(actions, pluginsdk.Action{ID: "copy:src", Title: "复制原文", Kind: pluginsdk.KindCopyText, Value: text})
+			return []pluginsdk.Result{{
+				ID:       "trans:slow",
+				Title:    "按回车进入翻译页面完成异步翻译",
+				Subtitle: "原文：" + singleLine(text, 64),
+				PreviewText: fmt.Sprintf("原文：%s\n\n当前线上翻译超过快速搜索预算（%dms）。\n按回车进入原生翻译页面即可完整异步等待，不触发超时。",
+					text, queryTranslateBudget.Milliseconds()),
+				Actions: actions,
+			}}, nil
 		}
 		return []pluginsdk.Result{{
 			ID:       "trans:error",
@@ -617,16 +726,36 @@ func (p *englishPlugin) buildTranslateResults(entry *translate.RichEntry, from, 
 		saveTitle = "收藏句段到生词本"
 	}
 
+	actions := []pluginsdk.Action{
+		{ID: "copy:trans", Title: "复制译文", Kind: pluginsdk.KindCopyText, Value: entry.Translation},
+	}
+	if p.supportsViews() {
+		actions = append(actions,
+			pluginsdk.Action{
+				ID:    "view:translate",
+				Title: "在翻译页面查看 / 切换引擎 / 朗读",
+				Kind:  pluginsdk.KindOpenView,
+				Value: encodeOpenViewAction(viewTabTranslate, map[string]string{"text": entry.Query}, false),
+			},
+			pluginsdk.Action{
+				ID:    "view:translate-window",
+				Title: "在独立窗口打开翻译",
+				Kind:  pluginsdk.KindOpenView,
+				Value: encodeOpenViewAction(viewTabTranslate, map[string]string{"text": entry.Query}, true),
+			},
+		)
+	}
+	actions = append(actions,
+		pluginsdk.Action{ID: "audio:play", Title: "朗读英文", Kind: pluginsdk.KindInvoke},
+		pluginsdk.Action{ID: "vocab:save", Title: saveTitle, Kind: pluginsdk.KindInvoke},
+		pluginsdk.Action{ID: "copy:both", Title: "复制双语对照", Kind: pluginsdk.KindCopyText, Value: both},
+	)
+
 	return []pluginsdk.Result{{
-		ID:       resID,
-		Title:    singleLine(entry.Translation, 90),
-		Subtitle: fmt.Sprintf("%s · %s · 回车复制译文", sourceLabel, dirLabel),
-		Actions: []pluginsdk.Action{
-			{ID: "copy:trans", Title: "复制译文", Kind: pluginsdk.KindCopyText, Value: entry.Translation},
-			{ID: "audio:play", Title: "朗读英文", Kind: pluginsdk.KindInvoke},
-			{ID: "vocab:save", Title: saveTitle, Kind: pluginsdk.KindInvoke},
-			{ID: "copy:both", Title: "复制双语对照", Kind: pluginsdk.KindCopyText, Value: both},
-		},
+		ID:          resID,
+		Title:       singleLine(entry.Translation, 90),
+		Subtitle:    fmt.Sprintf("%s · %s · 回车复制译文", sourceLabel, dirLabel),
+		Actions:     actions,
 		PreviewText: preview.String(),
 	}}
 }
@@ -669,6 +798,15 @@ func (p *englishPlugin) ExecuteCommand(ctx context.Context, req pluginsdk.Execut
 	host := p.currentHost()
 
 	switch req.CommandID {
+	case "open-workspace":
+		if host == nil {
+			return errors.New("打开英语学习窗口需要新版宿主支持")
+		}
+		if host.Supports("view.open", 1) {
+			return pluginsdk.OpenHostView(ctx, host, viewTabDict, nil, true)
+		}
+		return pluginsdk.ShowQuery(ctx, host, "en ")
+
 	case "lookup-clipboard":
 		if host == nil {
 			return errors.New("读取剪贴板需要新版宿主支持")
@@ -683,6 +821,12 @@ func (p *englishPlugin) ExecuteCommand(ctx context.Context, req pluginsdk.Execut
 			p.notify(ctx, "info", "剪贴板为空", "请先复制一个英文单词或句子。", "english-clip")
 			return nil
 		}
+		if host.Supports("view.open", 1) {
+			if translate.IsSingleWord(cleaned) {
+				return pluginsdk.OpenHostView(ctx, host, viewTabDict, map[string]string{"word": cleaned}, false)
+			}
+			return pluginsdk.OpenHostView(ctx, host, viewTabTranslate, map[string]string{"text": cleaned}, false)
+		}
 		var targetQuery string
 		if translate.IsSingleWord(cleaned) {
 			targetQuery = "en " + cleaned
@@ -694,6 +838,9 @@ func (p *englishPlugin) ExecuteCommand(ctx context.Context, req pluginsdk.Execut
 	case "open-review":
 		if host == nil {
 			return errors.New("打开复习面板需要新版宿主支持")
+		}
+		if host.Supports("view.open", 1) {
+			return pluginsdk.OpenHostView(ctx, host, viewTabReview, nil, false)
 		}
 		return pluginsdk.ShowQuery(ctx, host, "en ")
 

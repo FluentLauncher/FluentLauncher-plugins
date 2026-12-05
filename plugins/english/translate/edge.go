@@ -78,6 +78,15 @@ func NewEdgeTranslator() *EdgeTranslator {
 
 func (e *EdgeTranslator) Name() string { return "edge_free" }
 
+// Warmup pre-fetches a Bing translator session in the background so the first
+// sentence translation does not pay the HTML handshake latency.
+func (e *EdgeTranslator) Warmup(ctx context.Context) {
+	if len(e.BingHosts) == 0 {
+		return
+	}
+	_, _ = e.getBingSession(ctx, false)
+}
+
 func (e *EdgeTranslator) httpClient() *http.Client {
 	if e.Client != nil {
 		if e.Client.Jar == nil {

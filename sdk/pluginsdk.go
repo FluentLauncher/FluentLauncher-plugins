@@ -265,6 +265,9 @@ func (s *server) handle(ctx context.Context, req request) (any, error) {
 		if _, ok := s.handler.(SettingsHandler); ok {
 			result.Capabilities = append(result.Capabilities, "settings")
 		}
+		if _, ok := s.handler.(ViewHandler); ok {
+			result.Capabilities = append(result.Capabilities, "views.v1")
+		}
 		return result, nil
 	case "configureHost":
 		handler, ok := s.handler.(HostAware)
@@ -353,6 +356,39 @@ func (s *server) handle(ctx context.Context, req request) (any, error) {
 			return nil, fmt.Errorf("动作参数无效：%w", err)
 		}
 		if err := s.handler.Execute(ctx, execute); err != nil {
+			return nil, err
+		}
+		return map[string]any{}, nil
+	case "openView":
+		handler, ok := s.handler.(ViewHandler)
+		if !ok {
+			return nil, errors.New("插件未实现 views.v1")
+		}
+		var openReq ViewOpenRequest
+		if err := json.Unmarshal(req.Params, &openReq); err != nil || openReq.SessionID == "" || openReq.ViewID == "" {
+			return nil, errors.New("视图参数无效")
+		}
+		return handler.OpenView(ctx, openReq)
+	case "viewEvent":
+		handler, ok := s.handler.(ViewHandler)
+		if !ok {
+			return nil, errors.New("插件未实现 views.v1")
+		}
+		var event ViewEvent
+		if err := json.Unmarshal(req.Params, &event); err != nil || event.SessionID == "" || event.Type == "" {
+			return nil, errors.New("视图事件参数无效")
+		}
+		return handler.HandleViewEvent(ctx, event)
+	case "closeView":
+		handler, ok := s.handler.(ViewHandler)
+		if !ok {
+			return nil, errors.New("插件未实现 views.v1")
+		}
+		var closeReq ViewCloseRequest
+		if err := json.Unmarshal(req.Params, &closeReq); err != nil || closeReq.SessionID == "" {
+			return nil, errors.New("关闭视图参数无效")
+		}
+		if err := handler.CloseView(ctx, closeReq); err != nil {
 			return nil, err
 		}
 		return map[string]any{}, nil

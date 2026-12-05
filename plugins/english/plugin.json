@@ -1,7 +1,7 @@
 {
   "id": "official.english",
   "name": "英语查词与生词本",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "protocolVersion": 1,
   "executable": "english.exe",
   "keywords": [
@@ -11,11 +11,11 @@
   "permissions": [
     "network"
   ],
-  "description": "离线极速查词、双语整句翻译、一键收藏生词与 SM-2 碎片复习。",
+  "description": "离线极速查词、双语整句翻译、一键发音收藏与 SM-2 闪卡复习，支持宿主内原生页面与可置顶独立窗口。",
   "icon": "assets/icon.png",
   "author": "FluentLauncher",
   "homepage": "https://github.com/FluentLauncher/FluentLauncher-plugins",
-  "usage": "输入 en 查词或复习生词；输入 fy 翻译整句；可通过全局快捷键一键查剪贴板。",
+  "usage": "输入 en 查词或复习生词，输入 fy 翻译整句；回车进入原生页面直接点击发音、收藏与翻卡复习，并可一键弹出置顶独立窗口。",
   "hostServices": [
     "ui.notify",
     "settings.get",
@@ -24,13 +24,25 @@
     "clipboard.writeText",
     "launcher.show",
     "dialogs.save",
-    "shell.reveal"
+    "shell.open",
+    "shell.reveal",
+    "view.open",
+    "view.update",
+    "view.close"
   ],
   "commands": [
     {
+      "id": "open-workspace",
+      "title": "打开英语学习独立窗口",
+      "description": "在可置顶独立窗口中打开查词、翻译与生词本复习",
+      "scope": "global",
+      "defaultShortcuts": [],
+      "activation": "invoke"
+    },
+    {
       "id": "lookup-clipboard",
       "title": "查剪贴板英语",
-      "description": "读取剪贴板中的单词或句子并打开查词/翻译",
+      "description": "读取剪贴板中的单词或句子并打开查词或翻译页面",
       "scope": "global",
       "defaultShortcuts": [],
       "activation": "invoke"
@@ -38,11 +50,10 @@
     {
       "id": "open-review",
       "title": "打开英语生词复习",
-      "description": "直接打开今日待复习单词列表",
+      "description": "直接打开今日待复习单词闪卡页面",
       "scope": "global",
       "defaultShortcuts": [],
-      "activation": "showQuery",
-      "query": "en "
+      "activation": "invoke"
     }
   ],
   "settings": [

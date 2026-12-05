@@ -107,21 +107,21 @@
       "zh-Hant": "英語查詞與生詞本"
     },
     "summary": {
-      "zh-Hans": "离线极速查词、双语整句翻译、一键收藏生词与 SM-2 碎片复习。",
-      "en": "Fast offline dictionary lookup, bilingual sentence translation, one-click vocabulary notebook, and SM-2 spaced repetition review.",
-      "zh-Hant": "離線極速查詞、雙語整句翻譯、一鍵收藏生詞與 SM-2 碎片複習。"
+      "zh-Hans": "离线极速查词、双语整句翻译、一键发音收藏与 SM-2 闪卡复习，支持原生页面与置顶独立窗口。",
+      "en": "Fast offline dictionary, async bilingual translation, one-click audio & vocab notebook, and SM-2 flashcards in native views or a pinned window.",
+      "zh-Hant": "離線極速查詞、雙語整句翻譯、一鍵發音收藏與 SM-2 閃卡複習，支援原生頁面與置頂獨立視窗。"
     },
     "author": "FluentLauncher",
     "homepage": "https://github.com/FluentLauncher/FluentLauncher-plugins",
     "description": {
-      "zh-Hans": "内置精简高频离线词库（音标、分词性释义、词形变化与四六级/雅思标签），支持 Free Dictionary 例句与 MP3 发音增强、免配置整句双语翻译（支持切换百度/腾讯/Azure）、生词收藏、SM-2 复习以及 CSV / Anki 导出。",
-      "en": "Bundled compact offline dictionary with phonetics, POS meanings, inflections, and exam tags. Supports on-demand Free Dictionary examples and pronunciation, zero-config bilingual sentence translation (with optional Baidu/Tencent/Azure providers), vocabulary notebook, SM-2 review, and CSV / Anki TSV export.",
-      "zh-Hant": "內建精簡高頻離線詞庫（音標、分詞性釋義、詞形變化與四六級/雅思標籤），支援 Free Dictionary 例句與 MP3 發音增強、免設定整句雙語翻譯（支援切換百度/騰訊/Azure）、生詞收藏、SM-2 複習以及 CSV / Anki 匯出。"
+      "zh-Hans": "内置 80,000 词精简高频离线词库，支持宿主内原生查词分栏、多行异步整句翻译、SM-2 闪卡复习与生词本管理，并可一键弹出可置顶的独立原生窗口。点按即可播放真人 MP3 / 系统发音、收藏例句与导出 CSV / Anki TSV。",
+      "en": "Bundled 80,000-word compact offline dictionary with native split dictionary view, async multi-line translator, SM-2 flashcard review, vocabulary manager, and one-click detachable always-on-top window.",
+      "zh-Hant": "內建 80,000 詞精簡高頻離線詞庫，支援宿主內原生查詞分欄、多行非同步整句翻譯、SM-2 閃卡複習與生詞本管理，並可一鍵彈出可置頂的獨立原生視窗。"
     },
     "usage": {
-      "zh-Hans": "输入 en 查词或复习到期生词；输入 fy 翻译整句；可在快捷键设置启用「查剪贴板英语」和「打开英语生词复习」。",
-      "en": "Type en to look up words or review due vocabulary; type fy to translate sentences; enable global shortcuts for clipboard lookup and daily review in Shortcuts.",
-      "zh-Hant": "輸入 en 查詞或複習到期生詞；輸入 fy 翻譯整句；可在快捷鍵設定啟用「查剪貼簿英語」與「開啟英語生詞複習」。"
+      "zh-Hans": "输入 en 查词或复习，输入 fy 翻译整句；回车进入原生页面直接点击发音、收藏与翻卡，右上角可弹出置顶独立窗口；也可在快捷键页绑定「打开英语学习独立窗口」或「查剪贴板英语」。",
+      "en": "Type en for dictionary/review or fy for translation; press Enter to open the native interactive view with one-click audio and detachable pinned window.",
+      "zh-Hant": "輸入 en 查詞或複習，輸入 fy 翻譯整句；按 Enter 進入原生頁面直接點擊發音、收藏與翻卡，右上角可彈出置頂獨立視窗。"
     }
   }
 ]

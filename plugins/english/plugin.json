@@ -1,0 +1,102 @@
+{
+  "id": "official.english",
+  "name": "英语查词与生词本",
+  "version": "1.0.0",
+  "protocolVersion": 1,
+  "executable": "english.exe",
+  "keywords": [
+    "en",
+    "fy"
+  ],
+  "permissions": [
+    "network"
+  ],
+  "description": "离线极速查词、双语整句翻译、一键收藏生词与 SM-2 碎片复习。",
+  "icon": "assets/icon.png",
+  "author": "FluentLauncher",
+  "homepage": "https://github.com/FluentLauncher/FluentLauncher-plugins",
+  "usage": "输入 en 查词或复习生词；输入 fy 翻译整句；可通过全局快捷键一键查剪贴板。",
+  "hostServices": [
+    "ui.notify",
+    "settings.get",
+    "settings.set",
+    "clipboard.readText",
+    "clipboard.writeText",
+    "launcher.show",
+    "dialogs.save",
+    "shell.reveal"
+  ],
+  "commands": [
+    {
+      "id": "lookup-clipboard",
+      "title": "查剪贴板英语",
+      "description": "读取剪贴板中的单词或句子并打开查词/翻译",
+      "scope": "global",
+      "defaultShortcuts": [],
+      "activation": "invoke"
+    },
+    {
+      "id": "open-review",
+      "title": "打开英语生词复习",
+      "description": "直接打开今日待复习单词列表",
+      "scope": "global",
+      "defaultShortcuts": [],
+      "activation": "showQuery",
+      "query": "en "
+    }
+  ],
+  "settings": [
+    {
+      "id": "translateProvider",
+      "title": "线上翻译服务",
+      "description": "默认 auto 免费免配置（优先 Edge/Bing 免费接口，失败回退 Google）；填写密钥后可切换官方接口",
+      "type": "choice",
+      "options": [
+        "auto",
+        "edge_free",
+        "google_gtx",
+        "baidu",
+        "tencent",
+        "azure",
+        "off"
+      ],
+      "default": "auto"
+    },
+    {
+      "id": "apiKeyId",
+      "title": "API AppID / SecretId",
+      "description": "百度填写 AppID；腾讯填写 SecretId；Azure 留空",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "id": "apiKeySecret",
+      "title": "API 密钥 / Key",
+      "description": "百度填写密钥；腾讯填写 SecretKey；Azure 填写 Subscription Key",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "id": "azureRegion",
+      "title": "Azure 区域（可选）",
+      "description": "仅 Azure 区域资源需要填写，如 eastasia",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "id": "enableFreeDict",
+      "title": "启用 Free Dictionary 例句与发音",
+      "description": "免 Key 联网补齐英英释义、例句与 MP3 发音",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "dailyReviewLimit",
+      "title": "单次复习展示数量",
+      "type": "number",
+      "min": 5,
+      "max": 50,
+      "default": 15
+    }
+  ]
+}

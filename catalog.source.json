@@ -98,5 +98,30 @@
       "en": "Type screenshot to choose a capture mode, or enable capture, text recognition and pin commands in Shortcuts. The toolbar's text button (O) copies the text in the selection. Scroll manually for stitched captures. Type record or use the toolbar's record button to record MP4 or GIF into your Videos folder.",
       "zh-Hant": "輸入 截圖 選擇擷取方式；在快捷鍵頁啟用區域截圖、文字辨識或貼圖命令。工具列上的辨識按鈕（O）把選區裡的文字複製到剪貼簿。長截圖由你捲動，外掛程式自動拼接。輸入 錄屏 或點工具列上的錄製按鈕錄製 MP4 / GIF，儲存在系統影片資料夾。"
     }
+  },
+  {
+    "id": "official.english",
+    "name": {
+      "zh-Hans": "英语查词与生词本",
+      "en": "English Dictionary & Vocab",
+      "zh-Hant": "英語查詞與生詞本"
+    },
+    "summary": {
+      "zh-Hans": "离线极速查词、双语整句翻译、一键收藏生词与 SM-2 碎片复习。",
+      "en": "Fast offline dictionary lookup, bilingual sentence translation, one-click vocabulary notebook, and SM-2 spaced repetition review.",
+      "zh-Hant": "離線極速查詞、雙語整句翻譯、一鍵收藏生詞與 SM-2 碎片複習。"
+    },
+    "author": "FluentLauncher",
+    "homepage": "https://github.com/FluentLauncher/FluentLauncher-plugins",
+    "description": {
+      "zh-Hans": "内置精简高频离线词库（音标、分词性释义、词形变化与四六级/雅思标签），支持 Free Dictionary 例句与 MP3 发音增强、免配置整句双语翻译（支持切换百度/腾讯/Azure）、生词收藏、SM-2 复习以及 CSV / Anki 导出。",
+      "en": "Bundled compact offline dictionary with phonetics, POS meanings, inflections, and exam tags. Supports on-demand Free Dictionary examples and pronunciation, zero-config bilingual sentence translation (with optional Baidu/Tencent/Azure providers), vocabulary notebook, SM-2 review, and CSV / Anki TSV export.",
+      "zh-Hant": "內建精簡高頻離線詞庫（音標、分詞性釋義、詞形變化與四六級/雅思標籤），支援 Free Dictionary 例句與 MP3 發音增強、免設定整句雙語翻譯（支援切換百度/騰訊/Azure）、生詞收藏、SM-2 複習以及 CSV / Anki 匯出。"
+    },
+    "usage": {
+      "zh-Hans": "输入 en 查词或复习到期生词；输入 fy 翻译整句；可在快捷键设置启用「查剪贴板英语」和「打开英语生词复习」。",
+      "en": "Type en to look up words or review due vocabulary; type fy to translate sentences; enable global shortcuts for clipboard lookup and daily review in Shortcuts.",
+      "zh-Hant": "輸入 en 查詞或複習到期生詞；輸入 fy 翻譯整句；可在快捷鍵設定啟用「查剪貼簿英語」與「開啟英語生詞複習」。"
+    }
   }
 ]

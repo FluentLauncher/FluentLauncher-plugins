@@ -16,7 +16,7 @@ const scale = 4
 var ink = color.RGBA{245, 250, 255, 255}
 
 func main() {
-	for _, name := range []string{"echo", "devtools", "clipboard", "screenshot"} {
+	for _, name := range []string{"echo", "devtools", "clipboard", "screenshot", "english"} {
 		canvas := image.NewRGBA(image.Rect(0, 0, 256*scale, 256*scale))
 		for y := range canvas.Bounds().Dy() {
 			for x := range canvas.Bounds().Dx() {
@@ -43,6 +43,17 @@ func main() {
 			}
 		case "echo":
 			for _, p := range [][4]float64{{68, 82, 111, 124}, {111, 124, 68, 166}, {129, 172, 189, 172}} {
+				line(p[0], p[1], p[2], p[3])
+			}
+		case "english":
+			for _, p := range [][4]float64{
+				{70, 178, 106, 78},
+				{106, 78, 142, 178},
+				{84, 144, 128, 144},
+				{160, 94, 192, 94},
+				{160, 128, 192, 128},
+				{160, 162, 184, 162},
+			} {
 				line(p[0], p[1], p[2], p[3])
 			}
 		}

@@ -1063,25 +1063,25 @@ func (p *englishPlugin) renderDictView(ctx context.Context, s *viewSessionState,
 			}
 		}
 
-		blocks = append(blocks, pluginsdk.ViewBlock{
+		saved := p.store.Contains(activeEntry.Lower)
+		headingBlock := pluginsdk.ViewBlock{
 			Kind:     "heading",
 			Title:    activeEntry.Word,
 			Subtitle: subLine,
-		})
+		}
+		if p.state != nil {
+			if cnt := p.state.LookupCount("word", activeEntry.Lower); cnt >= 2 {
+				headingBlock.Badges = []string{fmt.Sprintf("%d次", cnt)}
+				if !saved && cnt >= 3 {
+					headingBlock.Muted = fmt.Sprintf("已查询过「%s」%d 次，可加入生词本巩固记忆", activeEntry.Word, cnt)
+				} else {
+					headingBlock.Muted = fmt.Sprintf("已查询过「%s」%d 次", activeEntry.Word, cnt)
+				}
+			}
+		}
+		blocks = append(blocks, headingBlock)
 		if len(activeEntry.Tags) > 0 {
 			blocks = append(blocks, pluginsdk.ViewBlock{Kind: "badges", Badges: activeEntry.Tags})
-		}
-
-		saved := p.store.Contains(activeEntry.Lower)
-		if !saved && p.state != nil {
-			if cnt := p.state.LookupCount("word", activeEntry.Lower); cnt >= 3 {
-				blocks = append(blocks, pluginsdk.ViewBlock{
-					Kind:  "callout",
-					Tone:  "info",
-					Title: fmt.Sprintf("你已查询过「%s」%d 次", activeEntry.Word, cnt),
-					Text:  "高频遗忘词建议加入生词本，交给 SM-2 闪卡帮你巩固记忆。",
-				})
-			}
 		}
 
 		saveBtn := pluginsdk.ViewButton{

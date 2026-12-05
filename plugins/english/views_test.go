@@ -308,7 +308,7 @@ func TestV12ZhToEnLookupKeyWordsHistoryAndPrefs(t *testing.T) {
 		t.Fatal("timed out waiting for zh-to-en reverse lookup push")
 	}
 
-	// 2. Repeated lookups >= 3 times trigger reminder callout for unsaved word.
+	// 2. Repeated lookups show a compact count badge on the heading instead of a heavy callout.
 	p.state.RecordLookup("word", "implement", "实施")
 	p.state.RecordLookup("word", "implement", "实施")
 	p.state.RecordLookup("word", "implement", "实施")
@@ -320,14 +320,17 @@ func TestV12ZhToEnLookupKeyWordsHistoryAndPrefs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenView reminder failed: %v", err)
 	}
-	hasReminder := false
+	hasCountBadge := false
 	for _, b := range remVM.Blocks {
 		if b.Kind == "callout" && strings.Contains(b.Title, "查询过") {
-			hasReminder = true
+			t.Fatalf("did not expect heavy lookup reminder callout, got %+v", b)
+		}
+		if b.Kind == "heading" && len(b.Badges) > 0 && strings.HasSuffix(b.Badges[0], "次") && strings.Contains(b.Muted, "查询过") {
+			hasCountBadge = true
 		}
 	}
-	if !hasReminder {
-		t.Fatalf("expected frequent-lookup reminder callout, got %+v", remVM.Blocks)
+	if !hasCountBadge {
+		t.Fatalf("expected compact lookup count badge on heading, got %+v", remVM.Blocks)
 	}
 
 	// 3. Multi-language dropdown preference persistence + passage keyword one-click save.

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/FluentLauncher/FluentLauncher-plugins/plugins/english/ai"
 	"github.com/FluentLauncher/FluentLauncher-plugins/plugins/english/audio"
 	"github.com/FluentLauncher/FluentLauncher-plugins/plugins/english/dict"
 	"github.com/FluentLauncher/FluentLauncher-plugins/plugins/english/translate"
@@ -46,21 +47,35 @@ type viewSessionState struct {
 	zhErr          string
 	zhLoading      bool
 	lastRecordedEn string
+	aiWordLoading  bool
+	aiWordErr      string
+	aiWordCancel   context.CancelFunc
 
 	// Translate tab state
-	transInput    string
-	transSource   string // canonical lang code: "auto", "zh-Hans", "en", "ja", ...
-	transTarget   string // canonical lang code: "smart", "zh-Hans", "en", "ja", ...
-	transProvider string
-	transLoading  bool
-	transResult   *translate.RichEntry
-	transErr      string
-	transCancel   context.CancelFunc
+	transInput        string
+	transSource       string // canonical lang code: "auto", "zh-Hans", "en", "ja", ...
+	transTarget       string // canonical lang code: "smart", "zh-Hans", "en", "ja", ...
+	transProvider     string
+	transCompare      bool
+	transLoading      bool
+	transResult       *translate.RichEntry
+	transCompareRes   *translate.RichEntry
+	transCompareErr   string
+	transErr          string
+	transCancel       context.CancelFunc
+	aiPolishLoading   bool
+	aiPolishResult    *ai.PolishResult
+	aiPolishErr       string
+	aiPolishCancel    context.CancelFunc
 
-	// Review flashcard tab state
-	reviewIndex    int
-	reviewRevealed bool
-	reviewWordID   string
+	// Review tab state (flashcard + spelling mode)
+	reviewIndex     int
+	reviewRevealed  bool
+	reviewWordID    string
+	reviewSpelling  bool
+	spellLastInput  string
+	spellChecked    bool
+	spellCorrect    bool
 
 	// Notebook tab state
 	notebookQuery      string
@@ -74,9 +89,17 @@ func (s *viewSessionState) cancelPendingLocked() {
 		s.dictCancel()
 		s.dictCancel = nil
 	}
+	if s.aiWordCancel != nil {
+		s.aiWordCancel()
+		s.aiWordCancel = nil
+	}
 	if s.transCancel != nil {
 		s.transCancel()
 		s.transCancel = nil
+	}
+	if s.aiPolishCancel != nil {
+		s.aiPolishCancel()
+		s.aiPolishCancel = nil
 	}
 }
 
@@ -146,19 +169,27 @@ func (p *englishPlugin) OpenView(ctx context.Context, req pluginsdk.ViewOpenRequ
 		if txt := strings.TrimSpace(req.Params["text"]); txt != "" {
 			s.transInput = txt
 			s.transResult = nil
+			s.transCompareRes = nil
+			s.transCompareErr = ""
 			s.transErr = ""
+			s.aiPolishResult = nil
+			s.aiPolishErr = ""
 		}
 	case viewTabReview:
 		s.tab = viewTabReview
 		s.reviewRevealed = false
 		s.reviewIndex = 0
 		s.reviewWordID = ""
+		s.spellChecked = false
+		s.spellCorrect = false
+		s.spellLastInput = ""
 	case viewTabNotebook:
 		s.tab = viewTabNotebook
 	default:
 		s.tab = viewTabDict
 		if w := strings.TrimSpace(req.Params["word"]); w != "" {
 			s.dictQuery = w
+			s.aiWordErr = ""
 			if translate.IsSingleWord(w) {
 				s.selectedWord = strings.ToLower(w)
 				s.zhQuery = ""
@@ -191,6 +222,9 @@ func (p *englishPlugin) HandleViewEvent(ctx context.Context, ev pluginsdk.ViewEv
 			s.reviewRevealed = false
 			s.reviewIndex = 0
 			s.reviewWordID = ""
+			s.spellChecked = false
+			s.spellCorrect = false
+			s.spellLastInput = ""
 		}
 		s.mu.Unlock()
 		vm := p.renderAndKickAsync(ctx, s, cfg)
@@ -207,6 +241,7 @@ func (p *englishPlugin) HandleViewEvent(ctx context.Context, ev pluginsdk.ViewEv
 			s.dictQuery = strings.TrimSpace(ev.Value)
 			s.selectedWord = ""
 			s.zhErr = ""
+			s.aiWordErr = ""
 			if s.dictQuery != s.zhQuery {
 				s.zhCandidates = nil
 				s.zhLoading = false
@@ -229,6 +264,7 @@ func (p *englishPlugin) HandleViewEvent(ctx context.Context, ev pluginsdk.ViewEv
 			s.notebookSelectedID = ev.TargetID
 		default:
 			s.selectedWord = ev.TargetID
+			s.aiWordErr = ""
 			if s.dictCancel != nil {
 				s.dictCancel()
 				s.dictCancel = nil
@@ -243,7 +279,11 @@ func (p *englishPlugin) HandleViewEvent(ctx context.Context, ev pluginsdk.ViewEv
 		s.mu.Lock()
 		s.transInput = ev.Value
 		s.transResult = nil
+		s.transCompareRes = nil
+		s.transCompareErr = ""
 		s.transErr = ""
+		s.aiPolishResult = nil
+		s.aiPolishErr = ""
 		s.statusMsg = ""
 		s.mu.Unlock()
 		vm := p.renderAndKickAsync(ctx, s, cfg)
@@ -257,17 +297,22 @@ func (p *englishPlugin) HandleViewEvent(ctx context.Context, ev pluginsdk.ViewEv
 			code := translate.LangCodeFromLabel(ev.Value, false)
 			s.transSource = code
 			s.transResult = nil
+			s.transCompareRes = nil
 			s.transErr = ""
+			s.aiPolishResult = nil
 			p.savePref(func(pr *UserPrefs) { pr.SourceLang = code })
 		case "target":
 			code := translate.LangCodeFromLabel(ev.Value, true)
 			s.transTarget = code
 			s.transResult = nil
+			s.transCompareRes = nil
 			s.transErr = ""
+			s.aiPolishResult = nil
 			p.savePref(func(pr *UserPrefs) { pr.TargetLang = code })
 		case "provider":
 			s.transProvider = ev.Value
 			s.transResult = nil
+			s.transCompareRes = nil
 			s.transErr = ""
 			p.savePref(func(pr *UserPrefs) { pr.TranslateProvider = ev.Value })
 		}
@@ -276,7 +321,7 @@ func (p *englishPlugin) HandleViewEvent(ctx context.Context, ev pluginsdk.ViewEv
 		return pluginsdk.ViewEventResult{View: &vm}, nil
 
 	case pluginsdk.ViewEventAction:
-		p.handleViewAction(ctx, s, cfg, ev.TargetID)
+		p.handleViewAction(ctx, s, cfg, ev.TargetID, ev.Value)
 		vm := p.renderViewModel(ctx, s, cfg)
 		return pluginsdk.ViewEventResult{View: &vm}, nil
 	}
@@ -301,7 +346,7 @@ func (p *englishPlugin) CloseView(_ context.Context, req pluginsdk.ViewCloseRequ
 	return nil
 }
 
-func (p *englishPlugin) handleViewAction(ctx context.Context, s *viewSessionState, cfg Config, actionID string) {
+func (p *englishPlugin) handleViewAction(ctx context.Context, s *viewSessionState, cfg Config, actionID, value string) {
 	if strings.HasPrefix(actionID, "trans:save-kw:") {
 		word := strings.TrimPrefix(actionID, "trans:save-kw:")
 		p.saveKeywordFromTranslate(s, word)
@@ -315,7 +360,9 @@ func (p *englishPlugin) handleViewAction(ctx context.Context, s *viewSessionStat
 				s.mu.Lock()
 				s.transInput = recent[idx].Query
 				s.transResult = nil
+				s.transCompareRes = nil
 				s.transErr = ""
+				s.aiPolishResult = nil
 				s.mu.Unlock()
 				p.startAsyncTranslate(s, cfg, true)
 			}
@@ -337,7 +384,7 @@ func (p *englishPlugin) handleViewAction(ctx context.Context, s *viewSessionStat
 		}); err != nil {
 			p.setSessionStatus(s, "美音朗读失败："+err.Error())
 		} else {
-			p.setSessionStatus(s, "正在朗读（美音）："+word)
+			p.setSessionStatus(s, fmt.Sprintf("正在朗读（美音 · %s）：%s", p.playerLabel(), word))
 		}
 
 	case "dict:play-uk":
@@ -353,7 +400,17 @@ func (p *englishPlugin) handleViewAction(ctx context.Context, s *viewSessionStat
 		}); err != nil {
 			p.setSessionStatus(s, "英音朗读失败："+err.Error())
 		} else {
-			p.setSessionStatus(s, "正在朗读（英音）："+word)
+			p.setSessionStatus(s, fmt.Sprintf("正在朗读（英音 · %s）：%s", p.playerLabel(), word))
+		}
+
+	case "dict:play-example":
+		word := p.currentViewWord(s)
+		if ex := p.firstWordExample(word); ex != "" {
+			if err := p.speakAudio(audio.SpeakRequest{Text: ex, Lang: translate.LangEn, Accent: "us"}); err != nil {
+				p.setSessionStatus(s, "朗读例句失败："+err.Error())
+			} else {
+				p.setSessionStatus(s, "正在朗读例句…")
+			}
 		}
 
 	case "dict:save":
@@ -369,6 +426,38 @@ func (p *englishPlugin) handleViewAction(ctx context.Context, s *viewSessionStat
 			return
 		}
 		p.startAsyncDictEnrich(s, cfg, word, true)
+
+	case "dict:ai-analyze":
+		word := p.currentViewWord(s)
+		if word == "" {
+			return
+		}
+		p.startAsyncAIWordAnalyze(s, cfg, word)
+
+	case "dict:apply-ai-note":
+		word := p.currentViewWord(s)
+		if word == "" {
+			return
+		}
+		var insight ai.WordInsight
+		if !p.cache.Get("ai_word", strings.ToLower(word), &insight) {
+			return
+		}
+		note := strings.TrimSpace(insight.Mnemonic)
+		if insight.Synonyms != "" {
+			if note != "" {
+				note += "\n"
+			}
+			note += "辨析：" + strings.TrimSpace(insight.Synonyms)
+		}
+		if !p.store.Contains(strings.ToLower(word)) {
+			p.saveWordFromView(ctx, s, word)
+		}
+		if _, err := p.store.UpdateNote(strings.ToLower(word), note); err != nil {
+			p.setSessionStatus(s, "写入笔记失败："+err.Error())
+		} else {
+			p.setSessionStatus(s, "已将 AI 助记写入「"+word+"」的生词笔记")
+		}
 
 	case "dict:copy":
 		word := p.currentViewWord(s)
@@ -403,13 +492,31 @@ func (p *englishPlugin) handleViewAction(ctx context.Context, s *viewSessionStat
 		if q != "" {
 			s.transInput = q
 			s.transResult = nil
+			s.transCompareRes = nil
 			s.transErr = ""
+			s.aiPolishResult = nil
 		}
 		s.mu.Unlock()
 		p.startAsyncTranslate(s, cfg, true)
 
 	case "trans:run":
 		p.startAsyncTranslate(s, cfg, true)
+
+	case "trans:toggle-compare":
+		s.mu.Lock()
+		s.transCompare = !s.transCompare
+		hasInput := strings.TrimSpace(s.transInput) != ""
+		if !s.transCompare {
+			s.transCompareRes = nil
+			s.transCompareErr = ""
+		}
+		s.mu.Unlock()
+		if hasInput {
+			p.startAsyncTranslate(s, cfg, true)
+		}
+
+	case "trans:ai-polish":
+		p.startAsyncAIPolish(s, cfg)
 
 	case "trans:swap":
 		s.mu.Lock()
@@ -426,7 +533,9 @@ func (p *englishPlugin) handleViewAction(ctx context.Context, s *viewSessionStat
 			s.transInput = s.transResult.Translation
 		}
 		s.transResult = nil
+		s.transCompareRes = nil
 		s.transErr = ""
+		s.aiPolishResult = nil
 		newSrc, newDst := s.transSource, s.transTarget
 		s.mu.Unlock()
 
@@ -437,27 +546,9 @@ func (p *englishPlugin) handleViewAction(ctx context.Context, s *viewSessionStat
 		p.startAsyncTranslate(s, cfg, true)
 
 	case "trans:play", "trans:play-dst":
-		s.mu.Lock()
-		in := strings.TrimSpace(s.transInput)
-		src, dst := s.transSource, s.transTarget
-		res := s.transResult
-		s.mu.Unlock()
-		if res == nil || strings.TrimSpace(res.Translation) == "" {
-			return
-		}
-		_, resolvedDst := translate.ResolveLangPair(in, src, dst)
-		if res.TargetLang != "" && res.TargetLang != translate.LangAuto {
-			resolvedDst = res.TargetLang
-		}
-		if err := p.speakAudio(audio.SpeakRequest{
-			Text: res.Translation,
-			Lang: resolvedDst,
-		}); err != nil {
-			p.setSessionStatus(s, "朗读译文失败："+err.Error())
-		} else {
-			p.setSessionStatus(s, "正在朗读译文（"+translate.LangLabel(resolvedDst)+"）…")
-		}
-
+		p.playTranslateResult(s, false)
+	case "trans:play-cmp":
+		p.playTranslateResult(s, true)
 	case "trans:play-src":
 		s.mu.Lock()
 		in := strings.TrimSpace(s.transInput)
@@ -474,10 +565,7 @@ func (p *englishPlugin) handleViewAction(ctx context.Context, s *viewSessionStat
 		if resolvedSrc == translate.LangAuto {
 			resolvedSrc = translate.GuessTextLanguage(in)
 		}
-		if err := p.speakAudio(audio.SpeakRequest{
-			Text: in,
-			Lang: resolvedSrc,
-		}); err != nil {
+		if err := p.speakAudio(audio.SpeakRequest{Text: in, Lang: resolvedSrc}); err != nil {
 			p.setSessionStatus(s, "朗读原文失败："+err.Error())
 		} else {
 			p.setSessionStatus(s, "正在朗读原文（"+translate.LangLabel(resolvedSrc)+"）…")
@@ -492,6 +580,15 @@ func (p *englishPlugin) handleViewAction(ctx context.Context, s *viewSessionStat
 			p.setSessionStatus(s, "已复制译文到剪贴板")
 		}
 
+	case "trans:copy-cmp":
+		s.mu.Lock()
+		res := s.transCompareRes
+		s.mu.Unlock()
+		if res != nil && res.Translation != "" {
+			p.writeClipboard(ctx, res.Translation)
+			p.setSessionStatus(s, "已复制对比译文")
+		}
+
 	case "trans:copy-both":
 		s.mu.Lock()
 		res := s.transResult
@@ -499,6 +596,51 @@ func (p *englishPlugin) handleViewAction(ctx context.Context, s *viewSessionStat
 		if res != nil && res.Translation != "" {
 			p.writeClipboard(ctx, res.Query+"\n"+res.Translation)
 			p.setSessionStatus(s, "已复制双语对照")
+		}
+
+	case "trans:copy-casual", "trans:copy-pro", "trans:copy-acad":
+		s.mu.Lock()
+		pol := s.aiPolishResult
+		s.mu.Unlock()
+		if pol == nil {
+			return
+		}
+		var text string
+		switch actionID {
+		case "trans:copy-casual":
+			text = pol.Casual
+		case "trans:copy-pro":
+			text = pol.Professional
+		case "trans:copy-acad":
+			text = pol.Academic
+		}
+		if text != "" {
+			p.writeClipboard(ctx, text)
+			p.setSessionStatus(s, "已复制 AI 润色表达")
+		}
+
+	case "trans:play-casual", "trans:play-pro", "trans:play-acad":
+		s.mu.Lock()
+		pol := s.aiPolishResult
+		src, dst := s.transSource, s.transTarget
+		in := s.transInput
+		s.mu.Unlock()
+		if pol == nil {
+			return
+		}
+		_, targetLang := translate.ResolveLangPair(in, src, dst)
+		var text string
+		switch actionID {
+		case "trans:play-casual":
+			text = pol.Casual
+		case "trans:play-pro":
+			text = pol.Professional
+		case "trans:play-acad":
+			text = pol.Academic
+		}
+		if text != "" {
+			_ = p.speakAudio(audio.SpeakRequest{Text: text, Lang: targetLang})
+			p.setSessionStatus(s, "正在朗读 AI 润色版本…")
 		}
 
 	case "trans:save":
@@ -526,10 +668,37 @@ func (p *englishPlugin) handleViewAction(ctx context.Context, s *viewSessionStat
 		s.mu.Lock()
 		s.transProvider = "auto"
 		s.transResult = nil
+		s.transCompareRes = nil
 		s.transErr = ""
 		s.mu.Unlock()
 		p.savePref(func(pr *UserPrefs) { pr.TranslateProvider = "auto" })
 		p.startAsyncTranslate(s, cfg, true)
+
+	case "review:toggle-mode":
+		s.mu.Lock()
+		s.reviewSpelling = !s.reviewSpelling
+		s.reviewRevealed = false
+		s.spellChecked = false
+		s.spellCorrect = false
+		s.spellLastInput = ""
+		s.mu.Unlock()
+
+	case "review:spell-check":
+		if item, ok := p.currentReviewItem(s, cfg); ok {
+			attempt := strings.TrimSpace(value)
+			correct := strings.EqualFold(attempt, strings.TrimSpace(item.Word))
+			s.mu.Lock()
+			s.spellLastInput = attempt
+			s.spellChecked = true
+			s.spellCorrect = correct
+			if correct {
+				s.reviewRevealed = true
+				s.statusMsg = "拼写完全正确！可按 3 或点击「认识」进入下一个词"
+			} else {
+				s.statusMsg = "拼写有误，请对照正确拼写再试一次"
+			}
+			s.mu.Unlock()
+		}
 
 	case "review:reveal":
 		s.mu.Lock()
@@ -565,8 +734,20 @@ func (p *englishPlugin) handleViewAction(ctx context.Context, s *viewSessionStat
 			s.mu.Lock()
 			s.reviewRevealed = false
 			s.reviewWordID = ""
+			s.spellChecked = false
+			s.spellCorrect = false
+			s.spellLastInput = ""
 			s.statusMsg = "已移出生词本：" + item.Word
 			s.mu.Unlock()
+		}
+
+	case "notebook:save-note":
+		if item, ok := p.currentNotebookItem(s); ok {
+			if _, err := p.store.UpdateNote(item.ID, value); err != nil {
+				p.setSessionStatus(s, "保存笔记失败："+err.Error())
+			} else {
+				p.setSessionStatus(s, "已保存「"+item.Word+"」的个人笔记")
+			}
 		}
 
 	case "notebook:play":
@@ -612,6 +793,29 @@ func (p *englishPlugin) handleViewAction(ctx context.Context, s *viewSessionStat
 		if err := p.execExport(ctx, "anki"); err == nil {
 			p.setSessionStatus(s, "已导出 Anki TSV 生词本")
 		}
+	}
+}
+
+func (p *englishPlugin) playTranslateResult(s *viewSessionState, useCompare bool) {
+	s.mu.Lock()
+	in := strings.TrimSpace(s.transInput)
+	src, dst := s.transSource, s.transTarget
+	res := s.transResult
+	if useCompare {
+		res = s.transCompareRes
+	}
+	s.mu.Unlock()
+	if res == nil || strings.TrimSpace(res.Translation) == "" {
+		return
+	}
+	_, resolvedDst := translate.ResolveLangPair(in, src, dst)
+	if res.TargetLang != "" && res.TargetLang != translate.LangAuto {
+		resolvedDst = res.TargetLang
+	}
+	if err := p.speakAudio(audio.SpeakRequest{Text: res.Translation, Lang: resolvedDst}); err != nil {
+		p.setSessionStatus(s, "朗读译文失败："+err.Error())
+	} else {
+		p.setSessionStatus(s, "正在朗读译文（"+translate.LangLabel(resolvedDst)+"）…")
 	}
 }
 
@@ -689,7 +893,9 @@ func (p *englishPlugin) renderDictView(ctx context.Context, s *viewSessionState,
 	s.mu.Lock()
 	query := strings.TrimSpace(s.dictQuery)
 	selected := s.selectedWord
-	loading := s.dictLoading || s.zhLoading
+	loading := s.dictLoading || s.zhLoading || s.aiWordLoading
+	aiWordLoading := s.aiWordLoading
+	aiWordErr := s.aiWordErr
 	zhCands := append([]zhCandidate(nil), s.zhCandidates...)
 	zhErr := s.zhErr
 	zhLoading := s.zhLoading
@@ -706,7 +912,6 @@ func (p *englishPlugin) renderDictView(ctx context.Context, s *viewSessionState,
 
 	switch {
 	case query == "":
-		// Prefer recent lookup history first so users can revisit words effortlessly.
 		if p.state != nil {
 			for _, h := range p.state.Recent("word", 12) {
 				badge := ""
@@ -759,7 +964,6 @@ func (p *englishPlugin) renderDictView(ctx context.Context, s *viewSessionState,
 		}
 
 	case translate.ContainsChinese(query):
-		// Online Chinese-to-English reverse dictionary lookup (no local zh-en bloat).
 		for _, c := range zhCands {
 			id := strings.ToLower(strings.TrimSpace(c.Word))
 			sub := c.Translation
@@ -841,6 +1045,8 @@ func (p *englishPlugin) renderDictView(ctx context.Context, s *viewSessionState,
 		hasFD := p.cache.Get("freedict", activeEntry.Lower, &fd)
 		var az translate.RichEntry
 		hasAZ := p.cache.Get("azuredict", activeEntry.Lower, &az)
+		var aiInsight ai.WordInsight
+		hasAI := p.cache.Get("ai_word", activeEntry.Lower, &aiInsight)
 
 		phonetic := firstNonEmpty(activeEntry.Phonetic, fd.PhoneticUS, fd.PhoneticUK)
 		subLine := ""
@@ -863,10 +1069,7 @@ func (p *englishPlugin) renderDictView(ctx context.Context, s *viewSessionState,
 			Subtitle: subLine,
 		})
 		if len(activeEntry.Tags) > 0 {
-			blocks = append(blocks, pluginsdk.ViewBlock{
-				Kind:   "badges",
-				Badges: activeEntry.Tags,
-			})
+			blocks = append(blocks, pluginsdk.ViewBlock{Kind: "badges", Badges: activeEntry.Tags})
 		}
 
 		saved := p.store.Contains(activeEntry.Lower)
@@ -897,6 +1100,7 @@ func (p *englishPlugin) renderDictView(ctx context.Context, s *viewSessionState,
 				{ID: "dict:play-us", Title: "美音", Icon: "volume", Tone: "primary", Shortcut: "Ctrl+P"},
 				{ID: "dict:play-uk", Title: "英音", Icon: "volume"},
 				saveBtn,
+				{ID: "dict:ai-analyze", Title: "AI 解析", Icon: "book"},
 				{ID: "dict:copy", Title: "复制", Icon: "copy", Shortcut: "Ctrl+C"},
 				{ID: "dict:enrich", Title: "刷新例句", Icon: "refresh", Tone: "subtle"},
 				{ID: "dict:cambridge", Title: "剑桥", Icon: "external", Tone: "subtle"},
@@ -915,6 +1119,61 @@ func (p *englishPlugin) renderDictView(ctx context.Context, s *viewSessionState,
 				Text:  exText,
 			})
 		}
+
+		// AI Word Insight section (mnemonic, synonym comparison, bilingual examples)
+		if aiWordLoading {
+			blocks = append(blocks, pluginsdk.ViewBlock{
+				Kind: "loading",
+				Text: "正在调用 AI 生成词根助记、近义词辨析与实用例句…",
+			})
+		} else if aiWordErr != "" {
+			blocks = append(blocks, pluginsdk.ViewBlock{
+				Kind:  "callout",
+				Tone:  "warning",
+				Title: "AI 深度解析不可用",
+				Text:  aiWordErr,
+			})
+		} else if hasAI {
+			blocks = append(blocks, pluginsdk.ViewBlock{Kind: "divider"})
+			if aiInsight.Mnemonic != "" {
+				blocks = append(blocks, pluginsdk.ViewBlock{
+					Kind:  "section",
+					Title: "AI 词根与助记（" + firstNonEmpty(aiInsight.Model, "AI") + "）",
+					Text:  aiInsight.Mnemonic,
+				})
+			}
+			if aiInsight.Synonyms != "" {
+				blocks = append(blocks, pluginsdk.ViewBlock{
+					Kind:  "section",
+					Title: "AI 近义词辨析",
+					Text:  aiInsight.Synonyms,
+				})
+			}
+			if len(aiInsight.Examples) > 0 {
+				var lines []string
+				for _, ex := range aiInsight.Examples {
+					if ex.ZH != "" {
+						lines = append(lines, "• "+ex.EN+"\n  "+ex.ZH)
+					} else {
+						lines = append(lines, "• "+ex.EN)
+					}
+				}
+				blocks = append(blocks, pluginsdk.ViewBlock{
+					Kind:       "section",
+					Title:      "AI 场景例句",
+					Text:       strings.Join(lines, "\n"),
+					Selectable: true,
+				})
+			}
+			blocks = append(blocks, pluginsdk.ViewBlock{
+				Kind: "buttons",
+				Buttons: []pluginsdk.ViewButton{
+					{ID: "dict:apply-ai-note", Title: "将助记写入生词笔记", Icon: "star"},
+					{ID: "dict:play-example", Title: "朗读例句", Icon: "volume", Tone: "subtle"},
+				},
+			})
+		}
+
 		if hasFD && len(fd.Definitions) > 0 {
 			var engLines []string
 			for _, d := range fd.Definitions {
@@ -926,7 +1185,10 @@ func (p *englishPlugin) renderDictView(ctx context.Context, s *viewSessionState,
 				Text:  strings.Join(engLines, "\n"),
 			})
 		}
+
+		hasExternalExample := false
 		if hasAZ && len(az.Examples) > 0 {
+			hasExternalExample = true
 			var lines []string
 			for _, ex := range az.Examples {
 				if ex.ZH != "" {
@@ -941,6 +1203,7 @@ func (p *englishPlugin) renderDictView(ctx context.Context, s *viewSessionState,
 				Text:  strings.Join(lines, "\n"),
 			})
 		} else if hasFD && len(fd.Examples) > 0 {
+			hasExternalExample = true
 			var lines []string
 			for _, ex := range fd.Examples {
 				lines = append(lines, "• "+ex)
@@ -950,14 +1213,21 @@ func (p *englishPlugin) renderDictView(ctx context.Context, s *viewSessionState,
 				Title: "英文例句（Free Dictionary）",
 				Text:  strings.Join(lines, "\n"),
 			})
-		} else if loading {
+		} else if s.dictLoading {
 			blocks = append(blocks, pluginsdk.ViewBlock{
 				Kind: "loading",
 				Text: "正在后台拉取英英释义、例句与真人 MP3 发音…",
 			})
 		}
+		if hasExternalExample && !hasAI {
+			blocks = append(blocks, pluginsdk.ViewBlock{
+				Kind: "buttons",
+				Buttons: []pluginsdk.ViewButton{
+					{ID: "dict:play-example", Title: "朗读首条例句", Icon: "volume", Tone: "subtle"},
+				},
+			})
+		}
 	} else if activePhrase != nil {
-		// Online reverse-lookup returned a multi-word English phrase not in single-word local dict.
 		blocks = append(blocks, pluginsdk.ViewBlock{
 			Kind:     "heading",
 			Title:    activePhrase.Word,
@@ -1019,12 +1289,12 @@ func (p *englishPlugin) renderDictView(ctx context.Context, s *viewSessionState,
 			Kind:  "callout",
 			Tone:  "info",
 			Title: "输入英文单词秒查，或输入中文在线反查英文词",
-			Text:  "内置 80,000 词条离线英汉词库，支持 ↑/↓ 盲操切词、美/英双音点播与高频查词自动提醒。",
+			Text:  "支持 ↑/↓ 盲操切词、美/英双音点播、AI 词根助记与高频遗忘提醒。",
 		})
 	}
 
 	if status == "" {
-		status = fmt.Sprintf("本地词库 %d 词 · 支持中文在线反查 · ↑/↓ 切词 · Ctrl+P 美音 · Ctrl+S 收藏", ld.Count())
+		status = fmt.Sprintf("本地词库 %d 词 · 语音：%s · ↑/↓ 切词 · Ctrl+P 美音", ld.Count(), p.playerLabel())
 	}
 
 	return pluginsdk.ViewModel{
@@ -1050,9 +1320,16 @@ func (p *englishPlugin) renderTranslateView(s *viewSessionState, cfg Config, tab
 	srcCode := s.transSource
 	dstCode := s.transTarget
 	provider := s.transProvider
-	loading := s.transLoading
+	compare := s.transCompare
+	loading := s.transLoading || s.aiPolishLoading
+	transLoading := s.transLoading
 	res := s.transResult
+	cmpRes := s.transCompareRes
+	cmpErr := s.transCompareErr
 	errText := s.transErr
+	polLoading := s.aiPolishLoading
+	polRes := s.aiPolishResult
+	polErr := s.aiPolishErr
 	status := s.statusMsg
 	s.mu.Unlock()
 
@@ -1072,8 +1349,8 @@ func (p *englishPlugin) renderTranslateView(s *viewSessionState, cfg Config, tab
 		blocks = append(blocks, pluginsdk.ViewBlock{
 			Kind:  "callout",
 			Tone:  "info",
-			Title: "支持 9 种语言在线互译（中 / 英 / 繁 / 日 / 韩 / 法 / 德 / 西 / 俄）",
-			Text:  "停止输入后自动异步翻译，或按 Ctrl+Enter 立即翻译；译文支持局部鼠标划选复制与多语种原文/译文双朗读。",
+			Title: "支持 9 语种互译、双引擎对比校对与 AI 多风格润色",
+			Text:  "输入后自动异步翻译或按 Ctrl+Enter 立即翻译；支持局部划选复制与原文/译文多语种朗读。",
 		})
 		if p.state != nil {
 			recent := p.state.Recent("translate", 5)
@@ -1092,7 +1369,7 @@ func (p *englishPlugin) renderTranslateView(s *viewSessionState, cfg Config, tab
 			}
 		}
 
-	case loading:
+	case transLoading:
 		blocks = append(blocks, pluginsdk.ViewBlock{
 			Kind: "loading",
 			Text: fmt.Sprintf("正在通过 %s 异步翻译中（%s → %s）…", provider, translate.LangLabel(srcCode), translate.LangLabel(dstCode)),
@@ -1137,11 +1414,92 @@ func (p *englishPlugin) renderTranslateView(s *viewSessionState, cfg Config, tab
 			Buttons: []pluginsdk.ViewButton{
 				{ID: "trans:play-dst", Title: "朗读译文", Icon: "volume", Tone: "primary", Shortcut: "Ctrl+P"},
 				{ID: "trans:play-src", Title: "朗读原文", Icon: "volume"},
+				{ID: "trans:ai-polish", Title: "AI 润色", Icon: "book"},
 				{ID: "trans:copy", Title: "复制译文", Icon: "copy", Shortcut: "Ctrl+C"},
 				{ID: "trans:save", Title: "收藏句段", Icon: "star", Shortcut: "Ctrl+S"},
 				{ID: "trans:copy-both", Title: "复制双语", Icon: "copy", Tone: "subtle"},
 			},
 		})
+
+		// Multi-engine side-by-side comparison block
+		if compare {
+			blocks = append(blocks, pluginsdk.ViewBlock{Kind: "divider"})
+			if cmpRes != nil {
+				blocks = append(blocks, pluginsdk.ViewBlock{
+					Kind:       "section",
+					Title:      fmt.Sprintf("对比译文（%s）", cmpRes.Source),
+					Text:       cmpRes.Translation,
+					Selectable: true,
+				})
+				blocks = append(blocks, pluginsdk.ViewBlock{
+					Kind: "buttons",
+					Buttons: []pluginsdk.ViewButton{
+						{ID: "trans:play-cmp", Title: "朗读对比译文", Icon: "volume", Tone: "subtle"},
+						{ID: "trans:copy-cmp", Title: "复制对比译文", Icon: "copy", Tone: "subtle"},
+					},
+				})
+			} else if cmpErr != "" {
+				blocks = append(blocks, pluginsdk.ViewBlock{
+					Kind:  "callout",
+					Tone:  "warning",
+					Title: "对比引擎暂不可用",
+					Text:  cmpErr,
+				})
+			}
+		}
+
+		// AI Multi-Style Polish section (Casual / Professional / Academic)
+		if polLoading {
+			blocks = append(blocks, pluginsdk.ViewBlock{Kind: "divider"})
+			blocks = append(blocks, pluginsdk.ViewBlock{
+				Kind: "loading",
+				Text: "正在调用 AI 生成自然口语 / 商务专业 / 学术书面三种润色表达…",
+			})
+		} else if polErr != "" {
+			blocks = append(blocks, pluginsdk.ViewBlock{Kind: "divider"})
+			blocks = append(blocks, pluginsdk.ViewBlock{
+				Kind:  "callout",
+				Tone:  "warning",
+				Title: "AI 多风格润色不可用",
+				Text:  polErr,
+			})
+		} else if polRes != nil {
+			blocks = append(blocks, pluginsdk.ViewBlock{Kind: "divider"})
+			if polRes.Casual != "" {
+				blocks = append(blocks, pluginsdk.ViewBlock{
+					Kind:       "section",
+					Title:      "AI 润色 · 自然口语（Casual）",
+					Text:       polRes.Casual,
+					Selectable: true,
+				})
+			}
+			if polRes.Professional != "" {
+				blocks = append(blocks, pluginsdk.ViewBlock{
+					Kind:       "section",
+					Title:      "AI 润色 · 商务专业（Professional）",
+					Text:       polRes.Professional,
+					Selectable: true,
+				})
+			}
+			if polRes.Academic != "" {
+				blocks = append(blocks, pluginsdk.ViewBlock{
+					Kind:       "section",
+					Title:      "AI 润色 · 学术书面（Academic）",
+					Text:       polRes.Academic,
+					Selectable: true,
+				})
+			}
+			blocks = append(blocks, pluginsdk.ViewBlock{
+				Kind: "buttons",
+				Buttons: []pluginsdk.ViewButton{
+					{ID: "trans:copy-casual", Title: "复制口语", Icon: "copy", Tone: "subtle"},
+					{ID: "trans:play-casual", Title: "朗读口语", Icon: "volume", Tone: "subtle"},
+					{ID: "trans:copy-pro", Title: "复制商务", Icon: "copy", Tone: "subtle"},
+					{ID: "trans:play-pro", Title: "朗读商务", Icon: "volume", Tone: "subtle"},
+					{ID: "trans:copy-acad", Title: "复制学术", Icon: "copy", Tone: "subtle"},
+				},
+			})
+		}
 
 		// Reading-to-Vocab loop: extract exam keywords offline from English source or target text.
 		engPassage := ""
@@ -1209,9 +1567,20 @@ func (p *englishPlugin) renderTranslateView(s *viewSessionState, cfg Config, tab
 		}
 	}
 
+	compareBtn := pluginsdk.ViewButton{
+		ID:    "trans:toggle-compare",
+		Title: "对比",
+		Icon:  "swap",
+		Tone:  "subtle",
+	}
+	if compare {
+		compareBtn.Title = "对比中"
+		compareBtn.Tone = "primary"
+	}
+
 	if status == "" {
-		status = fmt.Sprintf("引擎：%s · %s → %s · Ctrl+Enter 立即翻译 · 译文支持鼠标划选",
-			provider, translate.LangLabel(srcCode), translate.LangLabel(dstCode))
+		status = fmt.Sprintf("引擎：%s · %s → %s · 语音：%s · Ctrl+Enter 立即翻译",
+			provider, translate.LangLabel(srcCode), translate.LangLabel(dstCode), p.playerLabel())
 	}
 
 	return pluginsdk.ViewModel{
@@ -1229,9 +1598,10 @@ func (p *englishPlugin) renderTranslateView(s *viewSessionState, cfg Config, tab
 		Dropdowns: []pluginsdk.ViewDropdown{
 			{ID: "source", Label: "源语言", Value: translate.LangLabel(srcCode), Options: translate.SourceLabels()},
 			{ID: "target", Label: "目标语言", Value: translate.LangLabel(dstCode), Options: translate.TargetLabels()},
-			{ID: "provider", Label: "引擎", Value: provider, Options: []string{"auto", "edge_free", "google_gtx", "baidu", "tencent", "azure"}},
+			{ID: "provider", Label: "引擎", Value: provider, Options: []string{"auto", "edge_free", "google_gtx", "baidu", "tencent", "azure", "ai_llm"}},
 		},
 		HeaderActions: []pluginsdk.ViewButton{
+			compareBtn,
 			{ID: "trans:swap", Title: "互换", Icon: "swap", Tone: "subtle"},
 			{ID: "trans:run", Title: "翻译", Icon: "refresh", Tone: "primary", Shortcut: "Ctrl+Enter"},
 		},
@@ -1243,21 +1613,46 @@ func (p *englishPlugin) renderReviewView(s *viewSessionState, cfg Config, tabs [
 	item, ok := p.currentReviewItem(s, cfg)
 	s.mu.Lock()
 	revealed := s.reviewRevealed
+	spelling := s.reviewSpelling
+	spellChecked := s.spellChecked
+	spellCorrect := s.spellCorrect
+	spellLast := s.spellLastInput
 	status := s.statusMsg
 	s.mu.Unlock()
 
+	modeTitle := "拼写自测"
+	if spelling {
+		modeTitle = "切回闪卡"
+	}
 	headerActions := []pluginsdk.ViewButton{
+		{ID: "review:toggle-mode", Title: modeTitle, Icon: "book", Tone: "subtle"},
 		{ID: "export:csv", Title: "导出 CSV", Icon: "download", Tone: "subtle"},
 		{ID: "export:anki", Title: "Anki TSV", Icon: "download", Tone: "subtle"},
+	}
+
+	var study StudyStats
+	if p.state != nil {
+		study = p.state.Study()
+	}
+	mastered := p.store.MasteredCount()
+
+	vm := pluginsdk.ViewModel{
+		ViewID:        viewTabReview,
+		Title:         "生词复习",
+		Layout:        pluginsdk.ViewLayoutCard,
+		Detachable:    true,
+		Tabs:          tabs,
+		ActiveTab:     viewTabReview,
+		HeaderActions: headerActions,
 	}
 
 	var blocks []pluginsdk.ViewBlock
 	if !ok {
 		title := "今日复习已全部完成"
-		msg := fmt.Sprintf("生词本共收录 %d 个词条，当前没有到期需要复习的生词。", total)
+		msg := fmt.Sprintf("今日已复习 %d 词 · 连续学习 %d 天 · 已掌握 %d / %d 词。", study.ReviewedToday, study.StreakDays, mastered, total)
 		if total == 0 {
 			title = "生词本还是空的"
-			msg = "切换到「查词」或「翻译」标签页，点击「加入生词本」或段落重点词后，这里会自动生成 SM-2 复习闪卡。"
+			msg = "切换到「查词」或「翻译」标签页，点击「加入生词本」或段落重点词后，这里会自动生成 SM-2 复习卡片。"
 		}
 		blocks = append(blocks, pluginsdk.ViewBlock{
 			Kind:  "callout",
@@ -1265,7 +1660,83 @@ func (p *englishPlugin) renderReviewView(s *viewSessionState, cfg Config, tabs [
 			Title: title,
 			Text:  msg,
 		})
+	} else if spelling && !item.IsSentence {
+		// Spelling self-test mode: hide the word, show meaning, phonetics, and masked sentence.
+		sub := fmt.Sprintf("拼写自测 · 剩余 %d 词 · 已复习 %d 次", dueCount, item.Review.ReviewCount)
+		if item.Phonetic != "" {
+			sub = "/" + item.Phonetic + "/   ·   " + sub
+		}
+		blocks = append(blocks, pluginsdk.ViewBlock{
+			Kind:     "heading",
+			Title:    "听音 / 看释义拼写单词",
+			Subtitle: sub,
+		})
+		if len(item.Tags) > 0 {
+			blocks = append(blocks, pluginsdk.ViewBlock{Kind: "badges", Badges: item.Tags})
+		}
+		meaning := item.FullDefinition
+		if meaning == "" {
+			meaning = item.Translation
+		}
+		blocks = append(blocks, pluginsdk.ViewBlock{Kind: "section", Title: "中文释义", Text: meaning})
+		if item.ContextSentence != "" {
+			blocks = append(blocks, pluginsdk.ViewBlock{
+				Kind:  "callout",
+				Tone:  "info",
+				Title: "例句填空",
+				Text:  maskWordInSentence(item.ContextSentence, item.Word),
+			})
+		}
+		if item.Note != "" {
+			blocks = append(blocks, pluginsdk.ViewBlock{Kind: "section", Title: "个人助记", Text: item.Note})
+		}
+		blocks = append(blocks, pluginsdk.ViewBlock{
+			Kind: "buttons",
+			Buttons: []pluginsdk.ViewButton{
+				{ID: "review:play", Title: "朗读发音", Icon: "volume", Tone: "primary", Shortcut: "Ctrl+P"},
+				{ID: "review:reveal", Title: "看答案", Icon: "book", Tone: "subtle"},
+			},
+		})
+		if spellChecked {
+			if spellCorrect {
+				blocks = append(blocks, pluginsdk.ViewBlock{
+					Kind:  "callout",
+					Tone:  "success",
+					Title: "拼写正确：" + item.Word,
+					Text:  "点击下方「认识」进入下一个待复习单词。",
+				})
+			} else {
+				blocks = append(blocks, pluginsdk.ViewBlock{
+					Kind:  "callout",
+					Tone:  "warning",
+					Title: "拼写不匹配",
+					Text:  fmt.Sprintf("你的输入：%s\n正确拼写：%s", spellLast, item.Word),
+				})
+			}
+		} else if revealed {
+			blocks = append(blocks, pluginsdk.ViewBlock{
+				Kind:  "callout",
+				Tone:  "info",
+				Title: "参考拼写：" + item.Word,
+			})
+		}
+		if spellChecked || revealed {
+			blocks = append(blocks, pluginsdk.ViewBlock{
+				Kind: "buttons",
+				Buttons: []pluginsdk.ViewButton{
+					{ID: "review:again", Title: "忘了（明天再见）", Tone: "danger", Shortcut: "1"},
+					{ID: "review:hard", Title: "模糊（短间隔）", Shortcut: "2"},
+					{ID: "review:good", Title: "认识（拉长间隔）", Icon: "check", Tone: "primary", Shortcut: "3"},
+				},
+			})
+		}
+		vm.InlineInputLabel = "拼写输入（按 Enter 校验）"
+		vm.InlineInputPlaceholder = "输入对应的英文单词拼写…"
+		vm.InlineInputValue = spellLast
+		vm.InlineInputSubmitID = "review:spell-check"
+		vm.InlineInputSubmitTitle = "校验"
 	} else {
+		// Flashcard mode
 		phoneticLine := ""
 		if item.Phonetic != "" {
 			phoneticLine = "/" + item.Phonetic + "/"
@@ -1283,10 +1754,7 @@ func (p *englishPlugin) renderReviewView(s *viewSessionState, cfg Config, tabs [
 			Subtitle: phoneticLine,
 		})
 		if len(item.Tags) > 0 {
-			blocks = append(blocks, pluginsdk.ViewBlock{
-				Kind:   "badges",
-				Badges: item.Tags,
-			})
+			blocks = append(blocks, pluginsdk.ViewBlock{Kind: "badges", Badges: item.Tags})
 		}
 		if item.ContextSentence != "" {
 			blocks = append(blocks, pluginsdk.ViewBlock{
@@ -1296,7 +1764,6 @@ func (p *englishPlugin) renderReviewView(s *viewSessionState, cfg Config, tabs [
 				Text:  item.ContextSentence,
 			})
 		}
-
 		blocks = append(blocks, pluginsdk.ViewBlock{
 			Kind: "buttons",
 			Buttons: []pluginsdk.ViewButton{
@@ -1318,17 +1785,12 @@ func (p *englishPlugin) renderReviewView(s *viewSessionState, cfg Config, tabs [
 			if meaning == "" {
 				meaning = item.Translation
 			}
-			blocks = append(blocks, pluginsdk.ViewBlock{
-				Kind:  "section",
-				Title: "中文释义",
-				Text:  meaning,
-			})
+			blocks = append(blocks, pluginsdk.ViewBlock{Kind: "section", Title: "中文释义", Text: meaning})
 			if item.Exchange != "" {
-				blocks = append(blocks, pluginsdk.ViewBlock{
-					Kind:  "section",
-					Title: "词形变化",
-					Text:  item.Exchange,
-				})
+				blocks = append(blocks, pluginsdk.ViewBlock{Kind: "section", Title: "词形变化", Text: item.Exchange})
+			}
+			if item.Note != "" {
+				blocks = append(blocks, pluginsdk.ViewBlock{Kind: "section", Title: "个人助记笔记", Text: item.Note})
 			}
 			var fd dict.FreeDictEntry
 			if !item.IsSentence && p.cache.Get("freedict", strings.ToLower(item.Word), &fd) && len(fd.Examples) > 0 {
@@ -1355,20 +1817,11 @@ func (p *englishPlugin) renderReviewView(s *viewSessionState, cfg Config, tabs [
 	}
 
 	if status == "" {
-		status = fmt.Sprintf("SM-2 间隔重复 · 今日待复习 %d / 共 %d 词 · Space 翻面 · 1/2/3 打分", dueCount, total)
+		status = fmt.Sprintf("今日已复习 %d 词 · 连续 %d 天 · 已掌握 %d / %d 词", study.ReviewedToday, study.StreakDays, mastered, total)
 	}
-
-	return pluginsdk.ViewModel{
-		ViewID:        viewTabReview,
-		Title:         "生词闪卡复习",
-		Layout:        pluginsdk.ViewLayoutCard,
-		Detachable:    true,
-		StatusText:    status,
-		Tabs:          tabs,
-		ActiveTab:     viewTabReview,
-		HeaderActions: headerActions,
-		Blocks:        blocks,
-	}
+	vm.StatusText = status
+	vm.Blocks = blocks
+	return vm
 }
 
 func (p *englishPlugin) renderNotebookView(s *viewSessionState, tabs []pluginsdk.ViewTab, total int) pluginsdk.ViewModel {
@@ -1384,7 +1837,8 @@ func (p *englishPlugin) renderNotebookView(s *viewSessionState, tabs []pluginsdk
 		if query == "" ||
 			strings.Contains(strings.ToLower(it.Word), query) ||
 			strings.Contains(strings.ToLower(it.Translation), query) ||
-			strings.Contains(strings.ToLower(it.ContextSentence), query) {
+			strings.Contains(strings.ToLower(it.ContextSentence), query) ||
+			strings.Contains(strings.ToLower(it.Note), query) {
 			filtered = append(filtered, it)
 		}
 	}
@@ -1419,6 +1873,23 @@ func (p *englishPlugin) renderNotebookView(s *viewSessionState, tabs []pluginsdk
 		s.mu.Unlock()
 	}
 
+	vm := pluginsdk.ViewModel{
+		ViewID:            viewTabNotebook,
+		Title:             "生词本管理",
+		Layout:            pluginsdk.ViewLayoutListDetail,
+		Detachable:        true,
+		SearchPlaceholder: "按单词、中文释义、原句或个人笔记筛选（支持 ↑/↓）…",
+		SearchValue:       s.notebookQuery,
+		Tabs:              tabs,
+		ActiveTab:         viewTabNotebook,
+		HeaderActions: []pluginsdk.ViewButton{
+			{ID: "export:csv", Title: "导出 CSV", Icon: "download", Tone: "subtle"},
+			{ID: "export:anki", Title: "Anki TSV", Icon: "download", Tone: "subtle"},
+		},
+		Items:          items,
+		SelectedItemID: selectedID,
+	}
+
 	var blocks []pluginsdk.ViewBlock
 	if active != nil {
 		sub := ""
@@ -1430,11 +1901,7 @@ func (p *englishPlugin) renderNotebookView(s *viewSessionState, tabs []pluginsdk
 			active.Review.IntervalDays,
 			active.Review.NextReviewAt.Format("2006-01-02"),
 		)
-		blocks = append(blocks, pluginsdk.ViewBlock{
-			Kind:     "heading",
-			Title:    active.Word,
-			Subtitle: sub,
-		})
+		blocks = append(blocks, pluginsdk.ViewBlock{Kind: "heading", Title: active.Word, Subtitle: sub})
 		if len(active.Tags) > 0 {
 			blocks = append(blocks, pluginsdk.ViewBlock{Kind: "badges", Badges: active.Tags})
 		}
@@ -1458,6 +1925,14 @@ func (p *englishPlugin) renderNotebookView(s *viewSessionState, tabs []pluginsdk
 		if active.ContextSentence != "" {
 			blocks = append(blocks, pluginsdk.ViewBlock{Kind: "section", Title: "收藏原句", Text: active.ContextSentence, Selectable: true})
 		}
+		if active.Note != "" {
+			blocks = append(blocks, pluginsdk.ViewBlock{Kind: "section", Title: "个人助记笔记", Text: active.Note, Selectable: true})
+		}
+		vm.InlineInputLabel = "编辑个人助记笔记（回车保存，同步导出至 CSV / Anki）"
+		vm.InlineInputPlaceholder = "写下词根联想、场景备注或标签…"
+		vm.InlineInputValue = active.Note
+		vm.InlineInputSubmitID = "notebook:save-note"
+		vm.InlineInputSubmitTitle = "保存笔记"
 	} else {
 		blocks = append(blocks, pluginsdk.ViewBlock{
 			Kind:  "callout",
@@ -1470,25 +1945,137 @@ func (p *englishPlugin) renderNotebookView(s *viewSessionState, tabs []pluginsdk
 	if status == "" {
 		status = fmt.Sprintf("生词本共 %d 条 · 筛选命中 %d 条", total, len(filtered))
 	}
+	vm.StatusText = status
+	vm.Blocks = blocks
+	return vm
+}
 
-	return pluginsdk.ViewModel{
-		ViewID:            viewTabNotebook,
-		Title:             "生词本管理",
-		Layout:            pluginsdk.ViewLayoutListDetail,
-		Detachable:        true,
-		StatusText:        status,
-		SearchPlaceholder: "按单词、中文释义或原句筛选生词（支持 ↑/↓ 切换）…",
-		SearchValue:       s.notebookQuery,
-		Tabs:              tabs,
-		ActiveTab:         viewTabNotebook,
-		HeaderActions: []pluginsdk.ViewButton{
-			{ID: "export:csv", Title: "导出 CSV", Icon: "download", Tone: "subtle"},
-			{ID: "export:anki", Title: "Anki TSV", Icon: "download", Tone: "subtle"},
-		},
-		Items:          items,
-		SelectedItemID: selectedID,
-		Blocks:         blocks,
+func (p *englishPlugin) startAsyncAIWordAnalyze(s *viewSessionState, cfg Config, word string) {
+	lower := strings.ToLower(strings.TrimSpace(word))
+	if lower == "" {
+		return
 	}
+	var cached ai.WordInsight
+	if p.cache.Get("ai_word", lower, &cached) {
+		p.setSessionStatus(s, "已加载缓存的 AI 深度解析")
+		return
+	}
+
+	client := p.buildAIClient(cfg)
+	if !client.Configured() {
+		s.mu.Lock()
+		s.aiWordErr = "请先在「设置 → 插件市场 → 英语查词与生词本」填写 AI 大模型 BaseURL、API Key 和模型名（支持 DeepSeek / 硅基流动 / OpenAI / Ollama）。"
+		s.mu.Unlock()
+		return
+	}
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	if s.aiWordCancel != nil {
+		s.aiWordCancel()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	s.aiWordCancel = cancel
+	s.aiWordLoading = true
+	s.aiWordErr = ""
+	s.mu.Unlock()
+
+	go func() {
+		defer cancel()
+		insight, err := client.AnalyzeWord(ctx, lower)
+		if ctx.Err() != nil && !errors.Is(err, context.DeadlineExceeded) {
+			return
+		}
+		s.mu.Lock()
+		stillSame := !s.closed && s.tab == viewTabDict && s.selectedWord == lower
+		if stillSame {
+			s.aiWordLoading = false
+			if err != nil {
+				s.aiWordErr = err.Error()
+			} else {
+				p.cache.Set("ai_word", lower, insight)
+				s.aiWordErr = ""
+			}
+		}
+		s.mu.Unlock()
+		if stillSame {
+			p.pushSessionView(s, cfg)
+		}
+	}()
+}
+
+func (p *englishPlugin) startAsyncAIPolish(s *viewSessionState, cfg Config) {
+	s.mu.Lock()
+	in := strings.TrimSpace(s.transInput)
+	res := s.transResult
+	src, dst := s.transSource, s.transTarget
+	s.mu.Unlock()
+	if in == "" || res == nil {
+		return
+	}
+	_, targetLang := translate.ResolveLangPair(in, src, dst)
+	if res.TargetLang != "" && res.TargetLang != translate.LangAuto {
+		targetLang = res.TargetLang
+	}
+	cacheKey := fmt.Sprintf("%s|%s|%s", cfg.AIModel, targetLang, in)
+	var cached ai.PolishResult
+	if p.cache.Get("ai_polish", cacheKey, &cached) {
+		s.mu.Lock()
+		s.aiPolishResult = &cached
+		s.aiPolishErr = ""
+		s.mu.Unlock()
+		return
+	}
+
+	client := p.buildAIClient(cfg)
+	if !client.Configured() {
+		s.mu.Lock()
+		s.aiPolishErr = "请先在插件设置中填写 AI 大模型 BaseURL、API Key 和模型名，即可解锁口语/商务/学术多风格润色。"
+		s.mu.Unlock()
+		return
+	}
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	if s.aiPolishCancel != nil {
+		s.aiPolishCancel()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	s.aiPolishCancel = cancel
+	s.aiPolishLoading = true
+	s.aiPolishErr = ""
+	s.aiPolishResult = nil
+	s.mu.Unlock()
+
+	go func() {
+		defer cancel()
+		pol, err := client.PolishTranslation(ctx, in, res.Translation, targetLang)
+		if ctx.Err() != nil && !errors.Is(err, context.DeadlineExceeded) {
+			return
+		}
+		s.mu.Lock()
+		stillSame := !s.closed && s.tab == viewTabTranslate && strings.TrimSpace(s.transInput) == in
+		if stillSame {
+			s.aiPolishLoading = false
+			if err != nil {
+				s.aiPolishErr = err.Error()
+			} else {
+				p.cache.Set("ai_polish", cacheKey, pol)
+				s.aiPolishResult = pol
+				s.aiPolishErr = ""
+			}
+		}
+		s.mu.Unlock()
+		if stillSame {
+			p.pushSessionView(s, cfg)
+		}
+	}()
 }
 
 func (p *englishPlugin) startAsyncZhToEnLookup(s *viewSessionState, cfg Config, zhText string) {
@@ -1595,7 +2182,6 @@ func extractEnglishCandidates(entry *translate.RichEntry) []zhCandidate {
 
 	if entry.Translation != "" {
 		add(entry.Translation, entry.Source+" 主译")
-		// Also split comma/semicolon-separated English terms if any.
 		for _, part := range strings.FieldsFunc(entry.Translation, func(r rune) bool { return r == ',' || r == ';' || r == '/' }) {
 			part = strings.TrimSpace(part)
 			if translate.IsSingleWord(part) {
@@ -1682,12 +2268,15 @@ func (p *englishPlugin) startAsyncTranslate(s *viewSessionState, cfg Config, imm
 	srcCode := s.transSource
 	dstCode := s.transTarget
 	provider := s.transProvider
+	compare := s.transCompare
 	if provider == "" {
 		provider = cfg.TranslateProvider
 	}
 	if text == "" {
 		s.transLoading = false
 		s.transResult = nil
+		s.transCompareRes = nil
+		s.transCompareErr = ""
 		s.transErr = ""
 		s.mu.Unlock()
 		return
@@ -1696,7 +2285,7 @@ func (p *englishPlugin) startAsyncTranslate(s *viewSessionState, cfg Config, imm
 	from, to := translate.ResolveLangPair(text, srcCode, dstCode)
 	cacheKey := fmt.Sprintf("%s|%s|%s|%s", provider, from, to, text)
 	var cached translate.RichEntry
-	if !immediate && p.cache.Get("tr", cacheKey, &cached) && cached.Translation != "" {
+	if !immediate && !compare && p.cache.Get("tr", cacheKey, &cached) && cached.Translation != "" {
 		cp := cached
 		s.transLoading = false
 		s.transResult = &cp
@@ -1714,15 +2303,27 @@ func (p *englishPlugin) startAsyncTranslate(s *viewSessionState, cfg Config, imm
 	if buildErr != nil {
 		s.transLoading = false
 		s.transResult = nil
+		s.transCompareRes = nil
 		s.transErr = buildErr.Error()
 		s.mu.Unlock()
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	var cmpTr translate.Translator
+	var cmpProvider string
+	if compare {
+		cmpProvider = secondaryProviderFor(provider)
+		cmpCfg := cfg
+		cmpCfg.TranslateProvider = cmpProvider
+		cmpTr, _ = p.buildTranslator(cmpCfg)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	s.transCancel = cancel
 	s.transLoading = true
 	s.transResult = nil
+	s.transCompareRes = nil
+	s.transCompareErr = ""
 	s.transErr = ""
 	s.mu.Unlock()
 
@@ -1738,11 +2339,46 @@ func (p *englishPlugin) startAsyncTranslate(s *viewSessionState, cfg Config, imm
 			}
 		}
 
-		entry, err := tr.Translate(ctx, translate.Request{
-			Text: text,
-			From: from,
-			To:   to,
-		})
+		req := translate.Request{Text: text, From: from, To: to}
+
+		var entry *translate.RichEntry
+		var err error
+		var cmpEntry *translate.RichEntry
+		var cmpErr error
+
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var c translate.RichEntry
+			if !immediate && p.cache.Get("tr", cacheKey, &c) && c.Translation != "" {
+				entry = &c
+				return
+			}
+			entry, err = tr.Translate(ctx, req)
+		}()
+
+		if compare && cmpTr != nil {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				cmpKey := fmt.Sprintf("%s|%s|%s|%s", cmpProvider, from, to, text)
+				var c translate.RichEntry
+				if !immediate && p.cache.Get("tr", cmpKey, &c) && c.Translation != "" {
+					cmpEntry = &c
+					return
+				}
+				cmpEntry, cmpErr = cmpTr.Translate(ctx, req)
+				if cmpErr == nil && cmpEntry != nil {
+					if cmpEntry.TargetLang == "" {
+						cmpEntry.TargetLang = to
+					}
+					p.cache.Set("tr", cmpKey, cmpEntry)
+				}
+			}()
+		}
+		wg.Wait()
+
 		if ctx.Err() != nil && !errors.Is(err, context.DeadlineExceeded) {
 			return
 		}
@@ -1767,10 +2403,28 @@ func (p *englishPlugin) startAsyncTranslate(s *viewSessionState, cfg Config, imm
 				p.state.RecordLookup("translate", text, singleLine(entry.Translation, 48))
 			}
 		}
+		if compare {
+			if cmpErr != nil {
+				s.transCompareErr = cmpErr.Error()
+				s.transCompareRes = nil
+			} else {
+				s.transCompareRes = cmpEntry
+				s.transCompareErr = ""
+			}
+		}
 		s.mu.Unlock()
 
 		p.pushSessionView(s, cfg)
 	}()
+}
+
+func secondaryProviderFor(primary string) string {
+	switch strings.ToLower(strings.TrimSpace(primary)) {
+	case "auto", "edge_free":
+		return "google_gtx"
+	default:
+		return "auto"
+	}
 }
 
 func (p *englishPlugin) pushSessionView(s *viewSessionState, cfg Config) {
@@ -1836,6 +2490,36 @@ func (p *englishPlugin) saveKeywordFromTranslate(s *viewSessionState, word strin
 	} else {
 		p.setSessionStatus(s, "已更新生词「"+e.Word+"」（附带当前原句）")
 	}
+}
+
+func (p *englishPlugin) firstWordExample(word string) string {
+	lower := strings.ToLower(strings.TrimSpace(word))
+	if lower == "" {
+		return ""
+	}
+	var aiInsight ai.WordInsight
+	if p.cache.Get("ai_word", lower, &aiInsight) && len(aiInsight.Examples) > 0 {
+		return aiInsight.Examples[0].EN
+	}
+	var az translate.RichEntry
+	if p.cache.Get("azuredict", lower, &az) && len(az.Examples) > 0 {
+		return az.Examples[0].EN
+	}
+	var fd dict.FreeDictEntry
+	if p.cache.Get("freedict", lower, &fd) && len(fd.Examples) > 0 {
+		return fd.Examples[0]
+	}
+	return ""
+}
+
+func (p *englishPlugin) playerLabel() string {
+	if p.player == nil {
+		return "免费语音"
+	}
+	if lbl := p.player.ActiveLabel(); lbl != "" {
+		return lbl
+	}
+	return "免费语音"
 }
 
 func (p *englishPlugin) currentViewWord(s *viewSessionState) string {
@@ -1916,7 +2600,6 @@ func (p *englishPlugin) saveWordFromView(ctx context.Context, s *viewSessionStat
 		return
 	}
 
-	// Fallback: save multi-word English phrase from zh-to-en reverse lookup.
 	s.mu.Lock()
 	zh := s.zhQuery
 	s.mu.Unlock()
@@ -1966,9 +2649,15 @@ func (p *englishPlugin) gradeCurrentReview(s *viewSessionState, quality int, lab
 		p.setSessionStatus(s, "更新复习状态失败："+err.Error())
 		return
 	}
+	if p.state != nil {
+		p.state.RecordStudyReview()
+	}
 	s.mu.Lock()
 	s.reviewRevealed = false
 	s.reviewWordID = ""
+	s.spellChecked = false
+	s.spellCorrect = false
+	s.spellLastInput = ""
 	s.statusMsg = fmt.Sprintf("「%s」%s · 下次复习 %d 天后（%s）",
 		label, updated.Word, updated.Review.IntervalDays, updated.Review.NextReviewAt.Format("01-02"))
 	s.mu.Unlock()
@@ -2035,4 +2724,30 @@ func encodeOpenViewAction(viewID string, params map[string]string, detached bool
 		Detached: detached,
 	})
 	return string(b)
+}
+
+func maskWordInSentence(sentence, word string) string {
+	w := strings.TrimSpace(word)
+	if w == "" || sentence == "" {
+		return sentence
+	}
+	lowerSent := strings.ToLower(sentence)
+	lowerWord := strings.ToLower(w)
+	var b strings.Builder
+	i := 0
+	for i < len(sentence) {
+		if strings.HasPrefix(lowerSent[i:], lowerWord) {
+			end := i + len(lowerWord)
+			// Extend mask over inflected suffix letters (e.g., implemented / implementing).
+			for end < len(sentence) && ((sentence[end] >= 'a' && sentence[end] <= 'z') || (sentence[end] >= 'A' && sentence[end] <= 'Z')) {
+				end++
+			}
+			b.WriteString("_____")
+			i = end
+			continue
+		}
+		b.WriteByte(sentence[i])
+		i++
+	}
+	return b.String()
 }

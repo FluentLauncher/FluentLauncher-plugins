@@ -75,10 +75,15 @@ type ViewModel struct {
 	HeaderActions     []ViewButton   `json:"headerActions,omitempty"`
 	Items             []ViewListItem `json:"items,omitempty"`
 	SelectedItemID    string         `json:"selectedItemId,omitempty"`
-	InputLabel        string         `json:"inputLabel,omitempty"`
-	InputPlaceholder  string         `json:"inputPlaceholder,omitempty"`
-	InputValue        string         `json:"inputValue,omitempty"`
-	Blocks            []ViewBlock    `json:"blocks,omitempty"`
+	InputLabel             string         `json:"inputLabel,omitempty"`
+	InputPlaceholder       string         `json:"inputPlaceholder,omitempty"`
+	InputValue             string         `json:"inputValue,omitempty"`
+	InlineInputLabel       string         `json:"inlineInputLabel,omitempty"`
+	InlineInputPlaceholder string         `json:"inlineInputPlaceholder,omitempty"`
+	InlineInputValue       string         `json:"inlineInputValue,omitempty"`
+	InlineInputSubmitID    string         `json:"inlineInputSubmitId,omitempty"`
+	InlineInputSubmitTitle string         `json:"inlineInputSubmitTitle,omitempty"`
+	Blocks                 []ViewBlock    `json:"blocks,omitempty"`
 	FooterActions     []ViewButton   `json:"footerActions,omitempty"`
 }
 

@@ -15,10 +15,12 @@ import (
 
 // SpeakRequest describes a pronunciation or multi-language TTS playback request.
 type SpeakRequest struct {
-	Text     string // Word or sentence to pronounce
-	Lang     string // Canonical language code: en, zh-Hans, zh-Hant, ja, ko, fr, de, es, ru
-	Accent   string // Optional accent for English: "us" or "uk"
-	AudioURL string // Optional pre-fetched MP3 URL (e.g. Free Dictionary)
+	Text        string  // Word or sentence to pronounce
+	Lang        string  // Canonical language code: en, zh-Hans, zh-Hant, ja, ko, fr, de, es, ru
+	Accent      string  // Optional accent for English: "us" or "uk"
+	Speed       float64 // Playback speed multiplier: 0.5 ~ 1.5 (default 1.0)
+	AudioURL    string  // Optional pre-fetched MP3 URL (e.g. Free Dictionary)
+	ProviderKey string  // Optional cache namespace distinguishing custom TTS provider/voice
 }
 
 // TTSProvider synthesizes speech audio as MP3 bytes.
@@ -214,12 +216,28 @@ func truncateTTS(s string, maxRunes int) string {
 }
 
 func cacheKeyForSpeak(req SpeakRequest) string {
+	speedStr := fmt.Sprintf("%.2f", normalizeSpeed(req.Speed))
 	raw := strings.Join([]string{
+		strings.ToLower(strings.TrimSpace(req.ProviderKey)),
 		strings.ToLower(strings.TrimSpace(req.Lang)),
 		strings.ToLower(strings.TrimSpace(req.Accent)),
+		speedStr,
 		strings.TrimSpace(req.AudioURL),
 		truncateTTS(req.Text, 240),
 	}, "\x00")
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:12])
+}
+
+func normalizeSpeed(s float64) float64 {
+	if s <= 0 {
+		return 1.0
+	}
+	if s < 0.5 {
+		return 0.5
+	}
+	if s > 1.5 {
+		return 1.5
+	}
+	return s
 }

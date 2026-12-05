@@ -28,24 +28,42 @@ var (
 // 2. Pluggable online TTSProviders (Youdao US/UK/CJK -> Google multi-language -> future AI TTS)
 // 3. Language-matched Windows System.Speech offline fallback
 type Player struct {
-	mu        sync.Mutex
-	cacheDir  string
-	cancel    context.CancelFunc
-	client    *httpClientAlias
-	providers []TTSProvider
+	mu           sync.Mutex
+	cacheDir     string
+	cancel       context.CancelFunc
+	providers    []TTSProvider
+	useOnline    bool
+	providerKey  string
+	defaultSpeed float64
+	activeLabel  string
 }
-
-type httpClientAlias = struct{}
 
 // NewPlayer creates a Windows audio Player storing cached MP3s under cacheDir/audio.
 func NewPlayer(cacheDir string) *Player {
-	return &Player{
+	p := &Player{
 		cacheDir: strings.TrimSpace(cacheDir),
-		providers: []TTSProvider{
-			NewYoudaoVoiceProvider(),
-			NewGoogleTTSProvider(),
-		},
 	}
+	p.Configure(TTSConfig{Provider: "auto", Speed: 1.0})
+	return p
+}
+
+// Configure updates the active TTS provider chain, cache namespace, and default speed.
+func (p *Player) Configure(cfg TTSConfig) {
+	providers, useOnline, label := BuildTTSProviders(cfg)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.providers = providers
+	p.useOnline = useOnline
+	p.providerKey = cfg.CacheNamespace()
+	p.defaultSpeed = normalizeSpeed(cfg.Speed)
+	p.activeLabel = label
+}
+
+// ActiveLabel describes the currently configured speech source for UI feedback.
+func (p *Player) ActiveLabel() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.activeLabel
 }
 
 // SetProviders replaces the pluggable TTSProvider chain (used by v1.3 AI TTS integration and tests).
@@ -87,17 +105,26 @@ func (p *Player) SpeakAsync(req SpeakRequest) error {
 	p.cancel = cancel
 	cacheDir := p.cacheDir
 	providers := append([]TTSProvider(nil), p.providers...)
+	useOnline := p.useOnline
+	if req.ProviderKey == "" {
+		req.ProviderKey = p.providerKey
+	}
+	if req.Speed <= 0 {
+		req.Speed = p.defaultSpeed
+	}
 	p.mu.Unlock()
 
 	go func() {
 		defer cancel()
-		if path, err := resolveOrSynthesizeMP3(ctx, cacheDir, req, providers); err == nil && path != "" {
-			if err := playMP3WithMCI(ctx, path); err == nil {
-				return
+		if useOnline {
+			if path, err := resolveOrSynthesizeMP3(ctx, cacheDir, req, providers); err == nil && path != "" {
+				if err := playMP3WithMCI(ctx, path); err == nil {
+					return
+				}
 			}
 		}
 		if req.Text != "" && ctx.Err() == nil {
-			_ = speakWithWindowsTTS(ctx, req.Text, windowsCulturePrefix(req.Lang, req.Accent))
+			_ = speakWithWindowsTTS(ctx, req.Text, windowsCulturePrefix(req.Lang, req.Accent), req.Speed)
 		}
 	}()
 	return nil
@@ -222,7 +249,7 @@ func mciQuery(cmd string) (string, error) {
 	return strings.TrimSpace(windows.UTF16ToString(buf[:])), nil
 }
 
-func speakWithWindowsTTS(ctx context.Context, text, culturePrefix string) error {
+func speakWithWindowsTTS(ctx context.Context, text, culturePrefix string, speed float64) error {
 	safe := strings.ReplaceAll(text, "\r", " ")
 	safe = strings.ReplaceAll(safe, "\n", " ")
 	if runes := []rune(safe); len(runes) > 400 {
@@ -230,14 +257,22 @@ func speakWithWindowsTTS(ctx context.Context, text, culturePrefix string) error 
 	}
 	safe = strings.ReplaceAll(safe, "'", "''")
 	safeCulture := strings.ReplaceAll(culturePrefix, "'", "")
+	// System.Speech Rate is -10..10 (0 is 1.0x).
+	rate := int((normalizeSpeed(speed) - 1.0) * 6)
+	if rate < -4 {
+		rate = -4
+	}
+	if rate > 4 {
+		rate = 4
+	}
 
 	script := fmt.Sprintf(
 		"Add-Type -AssemblyName System.Speech; "+
 			"$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "+
 			"$v = $s.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.Name -like '%s*' } | Select-Object -First 1; "+
 			"if ($v) { $s.SelectVoice($v.VoiceInfo.Name) }; "+
-			"$s.Rate = 0; $s.Speak('%s'); $s.Dispose()",
-		safeCulture, safe,
+			"$s.Rate = %d; $s.Speak('%s'); $s.Dispose()",
+		safeCulture, rate, safe,
 	)
 
 	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)

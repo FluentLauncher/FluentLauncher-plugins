@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/FluentLauncher/FluentLauncher-plugins/plugins/english/ai"
+	"github.com/FluentLauncher/FluentLauncher-plugins/plugins/english/audio"
 	"github.com/FluentLauncher/FluentLauncher-plugins/sdk"
 )
 
@@ -19,6 +21,19 @@ type Config struct {
 	AzureRegion       string
 	EnableFreeDict    bool
 	DailyReviewLimit  int
+
+	// Extensible TTS settings (v1.3)
+	TTSProvider string
+	TTSBaseURL  string
+	TTSAPIKey   string
+	TTSModel    string
+	TTSVoice    string
+	TTSSpeed    float64
+
+	// Optional OpenAI-compatible AI LLM settings (v1.3)
+	AIBaseURL string
+	AIAPIKey  string
+	AIModel   string
 }
 
 func defaultConfig() Config {
@@ -26,12 +41,14 @@ func defaultConfig() Config {
 		TranslateProvider: "auto",
 		EnableFreeDict:    true,
 		DailyReviewLimit:  15,
+		TTSProvider:       "auto",
+		TTSSpeed:          1.0,
 	}
 }
 
 func (c Config) normalized() Config {
 	switch strings.ToLower(strings.TrimSpace(c.TranslateProvider)) {
-	case "auto", "edge_free", "google_gtx", "baidu", "tencent", "azure", "off":
+	case "auto", "edge_free", "google_gtx", "baidu", "tencent", "azure", "ai_llm", "off":
 		c.TranslateProvider = strings.ToLower(strings.TrimSpace(c.TranslateProvider))
 	default:
 		c.TranslateProvider = "auto"
@@ -45,7 +62,51 @@ func (c Config) normalized() Config {
 	if c.DailyReviewLimit > 50 {
 		c.DailyReviewLimit = 50
 	}
+
+	switch strings.ToLower(strings.TrimSpace(c.TTSProvider)) {
+	case "auto", "openai_compat", "azure_tts", "fish_audio", "system":
+		c.TTSProvider = strings.ToLower(strings.TrimSpace(c.TTSProvider))
+	default:
+		c.TTSProvider = "auto"
+	}
+	c.TTSBaseURL = strings.TrimSpace(c.TTSBaseURL)
+	c.TTSAPIKey = strings.TrimSpace(c.TTSAPIKey)
+	c.TTSModel = strings.TrimSpace(c.TTSModel)
+	c.TTSVoice = strings.TrimSpace(c.TTSVoice)
+	if c.TTSSpeed <= 0 {
+		c.TTSSpeed = 1.0
+	}
+	if c.TTSSpeed < 0.5 {
+		c.TTSSpeed = 0.5
+	}
+	if c.TTSSpeed > 1.5 {
+		c.TTSSpeed = 1.5
+	}
+
+	c.AIBaseURL = strings.TrimSpace(c.AIBaseURL)
+	c.AIAPIKey = strings.TrimSpace(c.AIAPIKey)
+	c.AIModel = strings.TrimSpace(c.AIModel)
 	return c
+}
+
+func (c Config) TTSConfig() audio.TTSConfig {
+	return audio.TTSConfig{
+		Provider:    c.TTSProvider,
+		BaseURL:     c.TTSBaseURL,
+		APIKey:      c.TTSAPIKey,
+		Model:       c.TTSModel,
+		Voice:       c.TTSVoice,
+		Speed:       c.TTSSpeed,
+		AzureRegion: c.AzureRegion,
+	}
+}
+
+func (c Config) AIConfig() ai.Config {
+	return ai.Config{
+		BaseURL: c.AIBaseURL,
+		APIKey:  c.AIAPIKey,
+		Model:   c.AIModel,
+	}
 }
 
 func loadConfigFromHost(ctx context.Context, host pluginsdk.Host) Config {
@@ -62,6 +123,17 @@ func loadConfigFromHost(ctx context.Context, host pluginsdk.Host) Config {
 			AzureRegion       *string  `json:"azureRegion"`
 			EnableFreeDict    *bool    `json:"enableFreeDict"`
 			DailyReviewLimit  *float64 `json:"dailyReviewLimit"`
+
+			TTSProvider *string  `json:"ttsProvider"`
+			TTSBaseURL  *string  `json:"ttsBaseURL"`
+			TTSAPIKey   *string  `json:"ttsApiKey"`
+			TTSModel    *string  `json:"ttsModel"`
+			TTSVoice    *string  `json:"ttsVoice"`
+			TTSSpeed    *float64 `json:"ttsSpeed"`
+
+			AIBaseURL *string `json:"aiBaseURL"`
+			AIAPIKey  *string `json:"aiApiKey"`
+			AIModel   *string `json:"aiModel"`
 		} `json:"values"`
 	}
 	if err := host.Call(ctx, "settings.get", nil, &resp); err != nil {
@@ -84,6 +156,33 @@ func loadConfigFromHost(ctx context.Context, host pluginsdk.Host) Config {
 	}
 	if resp.Values.DailyReviewLimit != nil {
 		cfg.DailyReviewLimit = int(*resp.Values.DailyReviewLimit)
+	}
+	if resp.Values.TTSProvider != nil {
+		cfg.TTSProvider = *resp.Values.TTSProvider
+	}
+	if resp.Values.TTSBaseURL != nil {
+		cfg.TTSBaseURL = *resp.Values.TTSBaseURL
+	}
+	if resp.Values.TTSAPIKey != nil {
+		cfg.TTSAPIKey = *resp.Values.TTSAPIKey
+	}
+	if resp.Values.TTSModel != nil {
+		cfg.TTSModel = *resp.Values.TTSModel
+	}
+	if resp.Values.TTSVoice != nil {
+		cfg.TTSVoice = *resp.Values.TTSVoice
+	}
+	if resp.Values.TTSSpeed != nil {
+		cfg.TTSSpeed = *resp.Values.TTSSpeed
+	}
+	if resp.Values.AIBaseURL != nil {
+		cfg.AIBaseURL = *resp.Values.AIBaseURL
+	}
+	if resp.Values.AIAPIKey != nil {
+		cfg.AIAPIKey = *resp.Values.AIAPIKey
+	}
+	if resp.Values.AIModel != nil {
+		cfg.AIModel = *resp.Values.AIModel
 	}
 	return cfg.normalized()
 }

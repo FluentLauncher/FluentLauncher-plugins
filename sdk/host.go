@@ -107,3 +107,16 @@ func ShowQuery(ctx context.Context, host Host, query string) error {
 	}
 	return host.Call(ctx, "launcher.show", map[string]string{"query": query}, nil)
 }
+
+// ReadSelectionText captures the foreground application's selected text via the
+// host's context.selection service (requires explicit user command/action).
+func ReadSelectionText(ctx context.Context, host Host) (string, error) {
+	if host == nil {
+		return "", errors.New("host services require a newer launcher")
+	}
+	var result struct {
+		Text string `json:"text"`
+	}
+	err := host.Call(ctx, "context.selection", nil, &result)
+	return result.Text, err
+}

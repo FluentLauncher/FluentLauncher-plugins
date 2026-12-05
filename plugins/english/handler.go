@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/FluentLauncher/FluentLauncher-plugins/plugins/english/ai"
 	"github.com/FluentLauncher/FluentLauncher-plugins/plugins/english/audio"
 	"github.com/FluentLauncher/FluentLauncher-plugins/plugins/english/dict"
 	"github.com/FluentLauncher/FluentLauncher-plugins/plugins/english/translate"
@@ -59,8 +60,9 @@ type englishPlugin struct {
 	state     *userStateStore
 	player    *audio.Player
 
-	// Optional hook for tests to override translator creation.
+	// Optional hooks for tests to override translator / AI client creation.
 	translatorFactory func(cfg Config) (translate.Translator, error)
+	aiClientFactory   func(cfg Config) *ai.Client
 
 	metaMu  sync.RWMutex
 	metaMap map[string]cachedResultMeta
@@ -150,6 +152,9 @@ func (p *englishPlugin) SettingsChanged(ctx context.Context) error {
 	p.cfg = cfg
 	p.cfgLoaded = true
 	p.mu.Unlock()
+	if p.player != nil {
+		p.player.Configure(cfg.TTSConfig())
+	}
 	return nil
 }
 
@@ -174,6 +179,9 @@ func (p *englishPlugin) currentConfig(ctx context.Context) Config {
 	p.cfg = fresh
 	p.cfgLoaded = true
 	p.mu.Unlock()
+	if p.player != nil {
+		p.player.Configure(fresh.TTSConfig())
+	}
 	return fresh
 }
 
@@ -648,12 +656,29 @@ func (p *englishPlugin) buildTranslator(cfg Config) (translate.Translator, error
 	if p.translatorFactory != nil {
 		return p.translatorFactory(cfg)
 	}
+	if strings.EqualFold(strings.TrimSpace(cfg.TranslateProvider), "ai_llm") {
+		client := p.buildAIClient(cfg)
+		if !client.Configured() {
+			return nil, &translate.MissingCredentialsError{
+				Provider: "AI 大模型翻译",
+				Hint:     "请在插件设置中填写 AI BaseURL、AI API Key 和模型名（如 deepseek-chat），或切回 auto 免费模式。",
+			}
+		}
+		return client, nil
+	}
 	return translate.BuildTranslator(translate.ProviderConfig{
 		Provider:     cfg.TranslateProvider,
 		APIKeyID:     cfg.APIKeyID,
 		APIKeySecret: cfg.APIKeySecret,
 		AzureRegion:  cfg.AzureRegion,
 	}, p.edgeTr, p.googleTr)
+}
+
+func (p *englishPlugin) buildAIClient(cfg Config) *ai.Client {
+	if p.aiClientFactory != nil {
+		return p.aiClientFactory(cfg)
+	}
+	return ai.NewClient(cfg.AIConfig())
 }
 
 func (p *englishPlugin) buildTranslateConfigErrorResult(text string, err error) []pluginsdk.Result {
@@ -831,6 +856,31 @@ func (p *englishPlugin) ExecuteCommand(ctx context.Context, req pluginsdk.Execut
 	host := p.currentHost()
 
 	switch req.CommandID {
+	case "lookup-selection":
+		if host == nil {
+			return errors.New("划词取词需要新版宿主支持")
+		}
+		raw, err := pluginsdk.ReadSelectionText(ctx, host)
+		if err != nil {
+			p.notify(ctx, "error", "划词取词失败", err.Error(), "english-sel")
+			return err
+		}
+		cleaned := normalizeClipboardText(raw)
+		if cleaned == "" {
+			p.notify(ctx, "info", "未检测到选中文本", "请先在窗口中拖选英文单词或句子，再按划词快捷键。", "english-sel")
+			return nil
+		}
+		if host.Supports("view.open", 1) {
+			if translate.IsSingleWord(cleaned) {
+				return pluginsdk.OpenHostView(ctx, host, viewTabDict, map[string]string{"word": cleaned}, false)
+			}
+			return pluginsdk.OpenHostView(ctx, host, viewTabTranslate, map[string]string{"text": cleaned}, false)
+		}
+		if translate.IsSingleWord(cleaned) {
+			return pluginsdk.ShowQuery(ctx, host, "en "+cleaned)
+		}
+		return pluginsdk.ShowQuery(ctx, host, "fy "+cleaned)
+
 	case "open-workspace":
 		if host == nil {
 			return errors.New("打开英语学习窗口需要新版宿主支持")
@@ -957,6 +1007,9 @@ func (p *englishPlugin) execReview(ctx context.Context, resultID string, quality
 	if err != nil {
 		p.notify(ctx, "error", "更新复习记录失败", err.Error(), "english-review")
 		return err
+	}
+	if p.state != nil {
+		p.state.RecordStudyReview()
 	}
 
 	msg := fmt.Sprintf("%s · 下次复习：%d 天后（%s）",

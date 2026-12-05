@@ -26,6 +26,7 @@ type Item struct {
 	Translation     string    `json:"translation"`
 	FullDefinition  string    `json:"fullDefinition,omitempty"`
 	ContextSentence string    `json:"contextSentence,omitempty"`
+	Note            string    `json:"note,omitempty"`
 	Exchange        string    `json:"exchange,omitempty"`
 	AudioURL        string    `json:"audioUrl,omitempty"`
 	CreatedAt       time.Time `json:"createdAt"`
@@ -128,6 +129,9 @@ func (s *Store) Save(item Item) (Item, bool, error) {
 		if item.ContextSentence == "" {
 			item.ContextSentence = existing.ContextSentence
 		}
+		if item.Note == "" {
+			item.Note = existing.Note
+		}
 		if item.Phonetic == "" {
 			item.Phonetic = existing.Phonetic
 		}
@@ -188,6 +192,33 @@ func (s *Store) Delete(id string) (bool, error) {
 	}
 	delete(s.items, id)
 	return true, s.saveLocked()
+}
+
+// UpdateNote sets or replaces the user's personal study note for a vocabulary item.
+func (s *Store) UpdateNote(id, note string) (Item, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	item, ok := s.items[id]
+	if !ok {
+		return Item{}, fmt.Errorf("未找到生词 %q", id)
+	}
+	item.Note = strings.TrimSpace(note)
+	item.UpdatedAt = s.nowFn()
+	s.items[id] = item
+	return item, s.saveLocked()
+}
+
+// MasteredCount returns how many items have reached an interval of at least 21 days.
+func (s *Store) MasteredCount() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	n := 0
+	for _, item := range s.items {
+		if item.Review.IntervalDays >= 21 {
+			n++
+		}
+	}
+	return n
 }
 
 // RecordReview updates SM-2 scheduling for the given item ID.

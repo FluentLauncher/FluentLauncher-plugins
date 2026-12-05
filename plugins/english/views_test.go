@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FluentLauncher/FluentLauncher-plugins/plugins/english/ai"
 	"github.com/FluentLauncher/FluentLauncher-plugins/plugins/english/dict"
 	"github.com/FluentLauncher/FluentLauncher-plugins/plugins/english/translate"
 	"github.com/FluentLauncher/FluentLauncher-plugins/sdk"
@@ -17,17 +18,19 @@ import (
 
 type viewAwareHost struct {
 	*fakeHost
-	viewMu    sync.Mutex
-	opened    []pluginsdk.OpenViewAction
-	updates   []pluginsdk.ViewModel
-	updateCh  chan pluginsdk.ViewModel
-	clipboard string
+	viewMu        sync.Mutex
+	opened        []pluginsdk.OpenViewAction
+	updates       []pluginsdk.ViewModel
+	updateCh      chan pluginsdk.ViewModel
+	clipboard     string
+	selectionText string
 }
 
 func newViewAwareHost(t *testing.T) *viewAwareHost {
 	t.Helper()
 	fh := newFakeHost(t)
 	fh.cfg.Services = append(fh.cfg.Services,
+		pluginsdk.HostService{Name: "context.selection", Version: 1},
 		pluginsdk.HostService{Name: "shell.open", Version: 1},
 		pluginsdk.HostService{Name: "view.open", Version: 1},
 		pluginsdk.HostService{Name: "view.update", Version: 1},
@@ -78,6 +81,12 @@ func (h *viewAwareHost) Call(ctx context.Context, method string, params any, res
 		return nil
 	case "shell.open":
 		return nil
+	case "context.selection":
+		h.viewMu.Lock()
+		txt := h.selectionText
+		h.viewMu.Unlock()
+		raw, _ := json.Marshal(map[string]string{"text": txt})
+		return json.Unmarshal(raw, result)
 	default:
 		return h.fakeHost.Call(ctx, method, params, result)
 	}
@@ -377,5 +386,209 @@ func TestV12ZhToEnLookupKeyWordsHistoryAndPrefs(t *testing.T) {
 	}
 	if p.state.Prefs().TargetLang != translate.LangKo {
 		t.Fatalf("expected persisted target lang ko, got %q", p.state.Prefs().TargetLang)
+	}
+}
+
+func TestV13AIInsightPolishCompareSpellingNotesAndSelection(t *testing.T) {
+	p, _ := newTestPlugin(t)
+	vh := newViewAwareHost(t)
+	p.SetHost(vh)
+	p.debounce = 5 * time.Millisecond
+
+	// Mock OpenAI-compatible AI server
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		userMsg := ""
+		if len(req.Messages) > 1 {
+			userMsg = req.Messages[1].Content
+		}
+		content := `{"casual":"Let's ship it.","professional":"We will deploy it.","academic":"Deployment will proceed."}`
+		if strings.Contains(userMsg, "深度解析") {
+			content = `{"mnemonic":"im+ple+ment => 落实执行","synonyms":"implement vs execute","examples":[{"en":"Implement the plan.","zh":"落实计划。"}]}`
+		}
+		resp, _ := json.Marshal(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]string{"content": content}},
+			},
+		})
+		_, _ = w.Write(resp)
+	}))
+	defer aiSrv.Close()
+
+	p.aiClientFactory = func(Config) *ai.Client {
+		c := ai.NewClient(ai.Config{BaseURL: aiSrv.URL, APIKey: "k", Model: "mock-llm"})
+		c.HTTP = aiSrv.Client()
+		return c
+	}
+	p.translatorFactory = func(cfg Config) (translate.Translator, error) {
+		return &mockTranslator{
+			fn: func(_ context.Context, req translate.Request) (*translate.RichEntry, error) {
+				return &translate.RichEntry{
+					Query:        req.Text,
+					IsSentence:   true,
+					DetectedLang: translate.LangZhHans,
+					TargetLang:   translate.LangEn,
+					Translation:  "Translated by " + cfg.TranslateProvider,
+					Source:       cfg.TranslateProvider,
+				}, nil
+			},
+		}, nil
+	}
+
+	// 1. AI Word Analyze + apply mnemonic into vocab note
+	_, _ = p.OpenView(context.Background(), pluginsdk.ViewOpenRequest{
+		SessionID: "s-ai-word",
+		ViewID:    viewTabDict,
+		Params:    map[string]string{"word": "implement"},
+	})
+	if _, err := p.HandleViewEvent(context.Background(), pluginsdk.ViewEvent{
+		SessionID: "s-ai-word",
+		ViewID:    viewTabDict,
+		Type:      pluginsdk.ViewEventAction,
+		TargetID:  "dict:ai-analyze",
+	}); err != nil {
+		t.Fatalf("dict:ai-analyze failed: %v", err)
+	}
+	select {
+	case pushed := <-vh.updateCh:
+		found := false
+		for _, b := range pushed.Blocks {
+			if strings.Contains(b.Text, "落实执行") {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected AI mnemonic block, got %+v", pushed.Blocks)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for AI word analyze push")
+	}
+
+	if _, err := p.HandleViewEvent(context.Background(), pluginsdk.ViewEvent{
+		SessionID: "s-ai-word",
+		ViewID:    viewTabDict,
+		Type:      pluginsdk.ViewEventAction,
+		TargetID:  "dict:apply-ai-note",
+	}); err != nil {
+		t.Fatalf("dict:apply-ai-note failed: %v", err)
+	}
+	savedItem, ok := p.store.Get("implement")
+	if !ok || !strings.Contains(savedItem.Note, "落实执行") {
+		t.Fatalf("expected AI mnemonic saved to note, ok=%v item=%+v", ok, savedItem)
+	}
+
+	// 2. Multi-engine compare + AI multi-style polish
+	_, _ = p.OpenView(context.Background(), pluginsdk.ViewOpenRequest{
+		SessionID: "s-cmp",
+		ViewID:    viewTabTranslate,
+		Params:    map[string]string{"text": "我们下周上线", "target": "en"},
+	})
+	// Drain initial translate push
+	<-vh.updateCh
+
+	// Enable compare mode -> triggers primary + secondary concurrently
+	_, _ = p.HandleViewEvent(context.Background(), pluginsdk.ViewEvent{
+		SessionID: "s-cmp",
+		ViewID:    viewTabTranslate,
+		Type:      pluginsdk.ViewEventAction,
+		TargetID:  "trans:toggle-compare",
+	})
+	select {
+	case pushed := <-vh.updateCh:
+		hasCmp := false
+		for _, b := range pushed.Blocks {
+			if strings.Contains(b.Title, "对比译文") && strings.Contains(b.Text, "google_gtx") {
+				hasCmp = true
+			}
+		}
+		if !hasCmp {
+			t.Fatalf("expected side-by-side compare block, got %+v", pushed.Blocks)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for compare push")
+	}
+
+	// Trigger AI polish
+	_, _ = p.HandleViewEvent(context.Background(), pluginsdk.ViewEvent{
+		SessionID: "s-cmp",
+		ViewID:    viewTabTranslate,
+		Type:      pluginsdk.ViewEventAction,
+		TargetID:  "trans:ai-polish",
+	})
+	select {
+	case pushed := <-vh.updateCh:
+		hasCasual, hasPro := false, false
+		for _, b := range pushed.Blocks {
+			if strings.Contains(b.Text, "Let's ship it.") {
+				hasCasual = true
+			}
+			if strings.Contains(b.Text, "We will deploy it.") {
+				hasPro = true
+			}
+		}
+		if !hasCasual || !hasPro {
+			t.Fatalf("expected AI polish blocks, got %+v", pushed.Blocks)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for AI polish push")
+	}
+
+	// 3. Spelling review mode + InlineInput check + study streak increment
+	_, _ = p.OpenView(context.Background(), pluginsdk.ViewOpenRequest{
+		SessionID: "s-spell",
+		ViewID:    viewTabReview,
+	})
+	res, _ := p.HandleViewEvent(context.Background(), pluginsdk.ViewEvent{
+		SessionID: "s-spell",
+		ViewID:    viewTabReview,
+		Type:      pluginsdk.ViewEventAction,
+		TargetID:  "review:toggle-mode",
+	})
+	if res.View == nil || res.View.InlineInputSubmitID != "review:spell-check" {
+		t.Fatalf("expected spelling mode InlineInput, got %+v", res.View)
+	}
+	res, _ = p.HandleViewEvent(context.Background(), pluginsdk.ViewEvent{
+		SessionID: "s-spell",
+		ViewID:    viewTabReview,
+		Type:      pluginsdk.ViewEventAction,
+		TargetID:  "review:spell-check",
+		Value:     "IMPLEMENT",
+	})
+	if res.View == nil || !strings.Contains(res.View.StatusText, "拼写完全正确") {
+		t.Fatalf("expected spelling correct status, got %+v", res.View)
+	}
+	_, _ = p.HandleViewEvent(context.Background(), pluginsdk.ViewEvent{
+		SessionID: "s-spell",
+		ViewID:    viewTabReview,
+		Type:      pluginsdk.ViewEventAction,
+		TargetID:  "review:good",
+	})
+	if st := p.state.Study(); st.ReviewedToday != 1 || st.StreakDays != 1 {
+		t.Fatalf("expected 1 review today / 1 day streak, got %+v", st)
+	}
+
+	// 4. Global lookup-selection command routes word to dict view and sentence to translate view.
+	vh.selectionText = "implement"
+	if err := p.ExecuteCommand(context.Background(), pluginsdk.ExecuteCommandRequest{CommandID: "lookup-selection"}); err != nil {
+		t.Fatalf("lookup-selection word failed: %v", err)
+	}
+	vh.selectionText = "We will implement this feature."
+	if err := p.ExecuteCommand(context.Background(), pluginsdk.ExecuteCommandRequest{CommandID: "lookup-selection"}); err != nil {
+		t.Fatalf("lookup-selection sentence failed: %v", err)
+	}
+	vh.viewMu.Lock()
+	if len(vh.opened) < 2 || vh.opened[0].ViewID != viewTabDict || vh.opened[1].ViewID != viewTabTranslate {
+		t.Fatalf("unexpected lookup-selection opens: %+v", vh.opened)
+	}
+	vh.viewMu.Unlock()
+
+	// 5. Verify sentence masking helper.
+	if masked := maskWordInSentence("We implemented the implement tool.", "implement"); masked != "We _____ the _____ tool." {
+		t.Fatalf("unexpected maskWordInSentence: %q", masked)
 	}
 }

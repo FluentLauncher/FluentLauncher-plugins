@@ -20,6 +20,7 @@ func ExportCSV(w io.Writer, items []Item) error {
 		"Translation",
 		"FullDefinition",
 		"Context",
+		"Note",
 		"Repetitions",
 		"IntervalDays",
 		"EaseFactor",
@@ -40,6 +41,7 @@ func ExportCSV(w io.Writer, items []Item) error {
 			item.Translation,
 			item.FullDefinition,
 			item.ContextSentence,
+			item.Note,
 			strconv.Itoa(item.Review.Repetitions),
 			strconv.Itoa(item.Review.IntervalDays),
 			fmt.Sprintf("%.2f", item.Review.EaseFactor),
@@ -70,6 +72,9 @@ func ExportAnkiTSV(w io.Writer, items []Item) error {
 		}
 		if item.Exchange != "" {
 			back += "\n" + item.Exchange
+		}
+		if item.Note != "" {
+			back += "\n笔记：" + item.Note
 		}
 
 		tags := make([]string, 0, len(item.Tags)+1)

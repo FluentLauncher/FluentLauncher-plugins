@@ -107,21 +107,21 @@
       "zh-Hant": "英語查詞與生詞本"
     },
     "summary": {
-      "zh-Hans": "离线极速查词、多语种在线互译、在线汉英反查、美/英及多语种发音与 SM-2 闪卡复习。",
-      "en": "Fast offline English dictionary, 9-language online translation, reverse zh-to-en lookup, multi-language TTS, and SM-2 flashcards.",
-      "zh-Hant": "離線極速查詞、多語種線上互譯、線上漢英反查、美/英及多語種發音與 SM-2 閃卡複習。"
+      "zh-Hans": "离线极速查词、多语种互译与对比、可扩展 AI 语音与助记润色、全局划词即译与 SM-2 闪卡/拼写复习。",
+      "en": "Fast offline dictionary, 9-language translation & comparison, extensible AI TTS & writing polish, global selection lookup, and SM-2 flashcard/spelling review.",
+      "zh-Hant": "離線極速查詞、多語種互譯與對比、可擴展 AI 語音與助記潤色、全域劃詞即譯與 SM-2 閃卡/拼寫複習。"
     },
     "author": "FluentLauncher",
     "homepage": "https://github.com/FluentLauncher/FluentLauncher-plugins",
     "description": {
-      "zh-Hans": "内置 80,000 词精简高频离线词库，支持 9 种语言在线互译（简中/繁中/英/日/韩/法/德/西/俄）、在线汉英反查、美/英双音与多语种发音、翻译段落重点词一键带原句入本、查词历史高频提醒、SM-2 闪卡复习及可置顶独立原生窗口。",
-      "en": "Bundled 80,000-word compact offline English dictionary with 9-language online translation, online Chinese-to-English lookup, US/UK and multi-language audio, passage keyword extraction, lookup history, SM-2 flashcards, and a pinned standalone native window.",
-      "zh-Hant": "內建 80,000 詞精簡高頻離線詞庫，支援 9 種語言線上互譯、線上漢英反查、美/英雙音與多語種發音、段落重點詞一鍵入本、SM-2 閃卡複習及可置頂獨立原生視窗。"
+      "zh-Hans": "内置 80,000 词精简高频离线词库，支持 9 语种在线互译与双引擎对比、在线汉英反查、可扩展第三方/AI 语音（OpenAI 兼容 / Azure Neural / FishAudio）、按需 AI 词根助记与多风格润色、全局划词即查即译、段落重点词入本、生词笔记与 SM-2 闪卡/拼写自测复习。",
+      "en": "Bundled 80,000-word offline dictionary with 9-language translation & side-by-side comparison, reverse zh-to-en lookup, pluggable AI TTS (OpenAI-compatible / Azure Neural / FishAudio), on-demand AI etymology & multi-style polish, global selection capture, passage keyword extraction, personal notes, and SM-2 flashcard/spelling review.",
+      "zh-Hant": "內建 80,000 詞精簡高頻離線詞庫，支援 9 語種線上互譯與雙引擎對比、可擴展 AI 語音、AI 詞根助記與多風格潤色、全域劃詞即譯與 SM-2 閃卡/拼寫複習。"
     },
     "usage": {
-      "zh-Hans": "输入 en 查词或复习，输入 fy 或 fy >ja / fy >en 指定语种翻译；回车进入原生页面支持 ↑/↓ 盲操、美/英与多语种发音、译文划选与独立窗口置顶。",
-      "en": "Type en for dictionary/review or fy / fy >ja for multi-language translation; press Enter for the native interactive view and detachable pinned window.",
-      "zh-Hant": "輸入 en 查詞或複習，輸入 fy 或 fy >ja 指定語種翻譯；按 Enter 進入原生頁面支援獨立視窗置頂。"
+      "zh-Hans": "输入 en 查词或复习，输入 fy 或 fy >ja 翻译；在快捷键页绑定「划词查词与翻译」即可在任意应用选中文字一键查译；在设置填入 AI/TTS 密钥可按需开启 AI 语音与语境润色。",
+      "en": "Type en for dictionary/review or fy / fy >ja for translation; bind global selection lookup in Shortcuts; optionally configure AI/TTS keys for neural voices and writing polish.",
+      "zh-Hant": "輸入 en 查詞或複習，輸入 fy 或 fy >ja 翻譯；可在快捷鍵頁綁定「劃詞查詞與翻譯」一键查譯。"
     }
   }
 ]

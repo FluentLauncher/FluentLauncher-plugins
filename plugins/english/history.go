@@ -32,9 +32,17 @@ type HistoryRecord struct {
 	LastAt  time.Time `json:"lastAt"`
 }
 
+// StudyStats tracks daily review count and consecutive study streak.
+type StudyStats struct {
+	ReviewedToday  int    `json:"reviewedToday"`
+	LastReviewDate string `json:"lastReviewDate,omitempty"` // YYYY-MM-DD
+	StreakDays     int    `json:"streakDays"`
+}
+
 type userStateFile struct {
 	Version int             `json:"version"`
 	Prefs   UserPrefs       `json:"prefs"`
+	Study   StudyStats      `json:"study"`
 	History []HistoryRecord `json:"history"`
 }
 
@@ -42,6 +50,7 @@ type userStateStore struct {
 	mu      sync.RWMutex
 	dataDir string
 	prefs   UserPrefs
+	study   StudyStats
 	history map[string]HistoryRecord
 	nowFn   func() time.Time
 }
@@ -93,6 +102,49 @@ func (s *userStateStore) UpdatePrefs(fn func(*UserPrefs)) {
 	defer s.mu.Unlock()
 	fn(&s.prefs)
 	_ = s.saveLocked()
+}
+
+// RecordStudyReview increments today's review count and maintains the daily streak.
+func (s *userStateStore) RecordStudyReview() StudyStats {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := s.nowFn()
+	today := now.Format("2006-01-02")
+	yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
+
+	switch s.study.LastReviewDate {
+	case today:
+		s.study.ReviewedToday++
+	case yesterday:
+		s.study.ReviewedToday = 1
+		s.study.StreakDays++
+		s.study.LastReviewDate = today
+	default:
+		s.study.ReviewedToday = 1
+		s.study.StreakDays = 1
+		s.study.LastReviewDate = today
+	}
+	_ = s.saveLocked()
+	return s.study
+}
+
+// Study returns the current day's review stats (resetting ReviewedToday if a new day started).
+func (s *userStateStore) Study() StudyStats {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	now := s.nowFn()
+	today := now.Format("2006-01-02")
+	yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
+	st := s.study
+	if st.LastReviewDate != today {
+		st.ReviewedToday = 0
+		if st.LastReviewDate != yesterday {
+			st.StreakDays = 0
+		}
+	}
+	return st
 }
 
 // RecordLookup increments the lookup count for a word or translation query and returns the new count.
@@ -197,6 +249,7 @@ func (s *userStateStore) loadLocked() error {
 	if sf.Prefs.TranslateProvider != "" {
 		s.prefs.TranslateProvider = sf.Prefs.TranslateProvider
 	}
+	s.study = sf.Study
 	for _, r := range sf.History {
 		if r.Key != "" {
 			s.history[r.Key] = r
@@ -221,6 +274,7 @@ func (s *userStateStore) saveLocked() error {
 	payload, err := json.MarshalIndent(userStateFile{
 		Version: 1,
 		Prefs:   s.prefs,
+		Study:   s.study,
 		History: all,
 	}, "", "  ")
 	if err != nil {

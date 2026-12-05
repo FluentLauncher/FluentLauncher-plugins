@@ -1,7 +1,7 @@
 {
   "id": "official.english",
   "name": "英语查词与生词本",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "protocolVersion": 1,
   "executable": "english.exe",
   "keywords": [
@@ -11,17 +11,18 @@
   "permissions": [
     "network"
   ],
-  "description": "离线极速查词、多语种在线互译（中/英/日/韩/法/德/西/俄）、在线汉英反查、美/英及多语种发音、重点词提取与 SM-2 闪卡复习。",
+  "description": "离线极速查词、9语种互译与对比、在线汉英反查、可扩展 AI 语音与多语种发音、AI 词根助记与多风格润色、全局划词即译及 SM-2 闪卡/拼写复习。",
   "icon": "assets/icon.png",
   "author": "FluentLauncher",
   "homepage": "https://github.com/FluentLauncher/FluentLauncher-plugins",
-  "usage": "输入 en 查词或复习，输入 fy 或 fy >ja / fy >en 多语种翻译；回车进入原生页面支持 ↑/↓ 盲操切词、美/英与多语种发音、译文局部划选与一键置顶独立窗口。",
+  "usage": "输入 en 查词或复习，输入 fy 或 fy >ja 多语种翻译；可在快捷键页绑定「划词查词与翻译」和「打开英语学习独立窗口」；配置 OpenAI 兼容或 Azure/FishAudio 接口后解锁 AI 语音、词根助记与多风格润色。",
   "hostServices": [
     "ui.notify",
     "settings.get",
     "settings.set",
     "clipboard.readText",
     "clipboard.writeText",
+    "context.selection",
     "launcher.show",
     "dialogs.save",
     "shell.open",
@@ -31,6 +32,14 @@
     "view.close"
   ],
   "commands": [
+    {
+      "id": "lookup-selection",
+      "title": "划词查词与翻译",
+      "description": "自动获取当前窗口选中文本（不覆盖剪贴板）并打开查词或翻译页面",
+      "scope": "global",
+      "defaultShortcuts": [],
+      "activation": "invoke"
+    },
     {
       "id": "open-workspace",
       "title": "打开英语学习独立窗口",
@@ -50,7 +59,7 @@
     {
       "id": "open-review",
       "title": "打开英语生词复习",
-      "description": "直接打开今日待复习单词闪卡页面",
+      "description": "直接打开今日待复习单词闪卡/拼写页面",
       "scope": "global",
       "defaultShortcuts": [],
       "activation": "invoke"
@@ -60,7 +69,7 @@
     {
       "id": "translateProvider",
       "title": "线上翻译服务",
-      "description": "默认 auto 免费免配置（优先 Edge/Bing 免费接口，失败回退 Google）；填写密钥后可切换官方接口",
+      "description": "默认 auto 免费免配置（优先 Bing 免费接口，失败回退 Google）；配置密钥后可切官方接口或 ai_llm",
       "type": "choice",
       "options": [
         "auto",
@@ -69,20 +78,21 @@
         "baidu",
         "tencent",
         "azure",
+        "ai_llm",
         "off"
       ],
       "default": "auto"
     },
     {
       "id": "apiKeyId",
-      "title": "API AppID / SecretId",
+      "title": "翻译 API AppID / SecretId",
       "description": "百度填写 AppID；腾讯填写 SecretId；Azure 留空",
       "type": "text",
       "default": ""
     },
     {
       "id": "apiKeySecret",
-      "title": "API 密钥 / Key",
+      "title": "翻译 API 密钥 / Key",
       "description": "百度填写密钥；腾讯填写 SecretKey；Azure 填写 Subscription Key",
       "type": "text",
       "default": ""
@@ -90,7 +100,7 @@
     {
       "id": "azureRegion",
       "title": "Azure 区域（可选）",
-      "description": "仅 Azure 区域资源需要填写，如 eastasia",
+      "description": "Azure Translator 与 Azure Neural TTS 使用，如 eastasia",
       "type": "text",
       "default": ""
     },
@@ -108,6 +118,78 @@
       "min": 5,
       "max": 50,
       "default": 15
+    },
+    {
+      "id": "ttsProvider",
+      "title": "语音朗读引擎 (TTS)",
+      "description": "默认 auto 免费；可切换 openai_compat (OpenAI/硅基流动/本地 Kokoro)、azure_tts、fish_audio 或 system 离线",
+      "type": "choice",
+      "options": [
+        "auto",
+        "openai_compat",
+        "azure_tts",
+        "fish_audio",
+        "system"
+      ],
+      "default": "auto"
+    },
+    {
+      "id": "ttsBaseURL",
+      "title": "TTS 接口地址（可选）",
+      "description": "如 https://api.openai.com/v1、https://api.siliconflow.cn/v1 或 http://127.0.0.1:8880/v1",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "id": "ttsApiKey",
+      "title": "TTS API 密钥（可选）",
+      "description": "OpenAI / 硅基流动 / Azure Speech / FishAudio 的 API Key（仅存本机插件数据目录）",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "id": "ttsModel",
+      "title": "TTS 模型名（可选）",
+      "description": "openai_compat 使用，如 tts-1、gpt-4o-mini-tts 或 FunAudioLLM/CosyVoice2-0.5B",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "id": "ttsVoice",
+      "title": "TTS 音色 / Reference ID（可选）",
+      "description": "如 alloy / nova / en-US-JennyNeural / FishAudio reference_id",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "id": "ttsSpeed",
+      "title": "朗读语速",
+      "description": "0.5（慢速跟读）至 1.5（快速），默认 1.0",
+      "type": "number",
+      "min": 0.5,
+      "max": 1.5,
+      "default": 1
+    },
+    {
+      "id": "aiBaseURL",
+      "title": "AI 大模型 BaseURL（可选）",
+      "description": "OpenAI 兼容地址，如 https://api.deepseek.com/v1、https://api.siliconflow.cn/v1 或 http://127.0.0.1:11434/v1",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "id": "aiApiKey",
+      "title": "AI 大模型 API Key（可选）",
+      "description": "按需触发词根助记、近义词辨析与多风格润色（仅存本机插件数据目录）",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "id": "aiModel",
+      "title": "AI 大模型名称（可选）",
+      "description": "如 deepseek-chat、gpt-4o-mini、Qwen/Qwen2.5-7B-Instruct",
+      "type": "text",
+      "default": ""
     }
   ]
 }

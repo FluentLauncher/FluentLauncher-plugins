@@ -157,6 +157,7 @@ func newTestPlugin(t *testing.T) (*englishPlugin, *fakeHost) {
 		googleTr:  translate.NewGoogleTranslator(),
 		cache:     translate.NewCache(fh.cfg.CacheDir),
 		store:     st,
+		state:     newUserStateStore(fh.cfg.DataDir),
 		player:    audio.NewPlayer(fh.cfg.CacheDir),
 		metaMap:   make(map[string]cachedResultMeta),
 	}

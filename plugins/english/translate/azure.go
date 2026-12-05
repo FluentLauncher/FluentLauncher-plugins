@@ -106,9 +106,18 @@ func (a *AzureTranslator) Translate(ctx context.Context, req Request) (*RichEntr
 		return nil, err
 	}
 
-	// For single English words, opportunistically enrich with bilingual dictionary & examples.
-	if IsSingleWord(text) && from == "en" {
-		if defs, examples, derr := a.LookupDictionary(ctx, text); derr == nil {
+	// For single English words or short Chinese lookup terms, opportunistically enrich with bilingual dictionary.
+	if IsSingleWord(text) && (from == LangEn || from == LangAuto) && NormalizeLangCode(to) == LangZhHans {
+		if defs, examples, derr := a.LookupDictionaryPair(ctx, text, LangEn, LangZhHans); derr == nil {
+			if len(defs) > 0 {
+				entry.Definitions = defs
+			}
+			if len(examples) > 0 {
+				entry.Examples = examples
+			}
+		}
+	} else if ContainsChinese(text) && len([]rune(text)) <= 8 && NormalizeLangCode(to) == LangEn {
+		if defs, examples, derr := a.LookupDictionaryPair(ctx, text, LangZhHans, LangEn); derr == nil {
 			if len(defs) > 0 {
 				entry.Definitions = defs
 			}
@@ -120,14 +129,21 @@ func (a *AzureTranslator) Translate(ctx context.Context, req Request) (*RichEntr
 	return entry, nil
 }
 
-// LookupDictionary calls Azure /dictionary/lookup and /dictionary/examples for bilingual definitions and examples.
+// LookupDictionary calls Azure /dictionary/lookup and /dictionary/examples for en -> zh-Hans.
 func (a *AzureTranslator) LookupDictionary(ctx context.Context, word string) ([]POSDefinition, []ExampleSentence, error) {
+	return a.LookupDictionaryPair(ctx, word, LangEn, LangZhHans)
+}
+
+// LookupDictionaryPair calls Azure /dictionary/lookup and /dictionary/examples for a specific language pair.
+func (a *AzureTranslator) LookupDictionaryPair(ctx context.Context, word, from, to string) ([]POSDefinition, []ExampleSentence, error) {
 	w := strings.TrimSpace(word)
 	if w == "" || a.SubscriptionKey == "" {
 		return nil, nil, errors.New("Azure 词典查询参数不完整")
 	}
+	qFrom := bingLangCode(from, false)
+	qTo := bingLangCode(to, false)
 
-	lookupBody, err := a.postJSON(ctx, "/dictionary/lookup?api-version=3.0&from=en&to=zh-Hans", []map[string]string{{"Text": w}})
+	lookupBody, err := a.postJSON(ctx, fmt.Sprintf("/dictionary/lookup?api-version=3.0&from=%s&to=%s", qFrom, qTo), []map[string]string{{"Text": w}})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -142,7 +158,7 @@ func (a *AzureTranslator) LookupDictionary(ctx context.Context, word string) ([]
 		for _, target := range topTargets {
 			exReq = append(exReq, map[string]string{"Text": w, "Translation": target})
 		}
-		if exBody, eerr := a.postJSON(ctx, "/dictionary/examples?api-version=3.0&from=en&to=zh-Hans", exReq); eerr == nil {
+		if exBody, eerr := a.postJSON(ctx, fmt.Sprintf("/dictionary/examples?api-version=3.0&from=%s&to=%s", qFrom, qTo), exReq); eerr == nil {
 			if parsed, perr := ParseAzureDictionaryExamplesJSON(exBody); perr == nil {
 				examples = parsed
 			}

@@ -80,7 +80,11 @@ func (g *GoogleTranslator) Translate(ctx context.Context, req Request) (*RichEnt
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("Google 翻译请求失败 (HTTP %d)", resp.StatusCode)
 	}
-	return ParseGoogleGTXJSON(text, body)
+	entry, err := ParseGoogleGTXJSON(text, body)
+	if err == nil && entry != nil {
+		entry.TargetLang = NormalizeLangCode(to)
+	}
+	return entry, err
 }
 
 // ParseGoogleGTXJSON parses the nested JSON array returned by translate_a/single?client=gtx.
@@ -108,11 +112,19 @@ func ParseGoogleGTXJSON(query string, body []byte) (*RichEntry, error) {
 		return nil, errors.New("Google 翻译未返回有效译文")
 	}
 
+	detected := ""
+	if len(top) > 2 {
+		if s, ok := top[2].(string); ok {
+			detected = NormalizeLangCode(s)
+		}
+	}
+
 	entry := &RichEntry{
-		Query:       query,
-		IsSentence:  !IsSingleWord(query),
-		Translation: translated,
-		Source:      "Google 翻译 (gtx)",
+		Query:        query,
+		IsSentence:   !IsSingleWord(query),
+		DetectedLang: detected,
+		Translation:  translated,
+		Source:       "Google 翻译 (gtx)",
 	}
 
 	// Optional bilingual dictionary meanings at top[1] (dt=bd).
@@ -174,11 +186,25 @@ func ParseGoogleGTXJSON(query string, body []byte) (*RichEntry, error) {
 }
 
 func googleLangCode(lang string, allowAuto bool) string {
-	switch strings.ToLower(strings.TrimSpace(lang)) {
-	case "zh", "zh-cn", "zh-hans":
+	switch NormalizeLangCode(lang) {
+	case LangZhHans:
 		return "zh-CN"
-	case "en":
+	case LangZhHant:
+		return "zh-TW"
+	case LangEn:
 		return "en"
+	case LangJa:
+		return "ja"
+	case LangKo:
+		return "ko"
+	case LangFr:
+		return "fr"
+	case LangDe:
+		return "de"
+	case LangEs:
+		return "es"
+	case LangRu:
+		return "ru"
 	default:
 		if allowAuto {
 			return "auto"

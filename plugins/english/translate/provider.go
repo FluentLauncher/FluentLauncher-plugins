@@ -10,17 +10,19 @@ import (
 
 // RichEntry is the unified representation returned by all dictionary and translation providers.
 type RichEntry struct {
-	Query       string            `json:"query"`
-	IsSentence  bool              `json:"isSentence"`
-	PhoneticUK  string            `json:"phoneticUk,omitempty"`
-	PhoneticUS  string            `json:"phoneticUs,omitempty"`
-	AudioURL    string            `json:"audioUrl,omitempty"`
-	Tags        []string          `json:"tags,omitempty"`
-	Translation string            `json:"translation,omitempty"`
-	Definitions []POSDefinition   `json:"definitions,omitempty"`
-	Examples    []ExampleSentence `json:"examples,omitempty"`
-	Exchange    string            `json:"exchange,omitempty"`
-	Source      string            `json:"source"`
+	Query        string            `json:"query"`
+	IsSentence   bool              `json:"isSentence"`
+	DetectedLang string            `json:"detectedLang,omitempty"`
+	TargetLang   string            `json:"targetLang,omitempty"`
+	PhoneticUK   string            `json:"phoneticUk,omitempty"`
+	PhoneticUS   string            `json:"phoneticUs,omitempty"`
+	AudioURL     string            `json:"audioUrl,omitempty"`
+	Tags         []string          `json:"tags,omitempty"`
+	Translation  string            `json:"translation,omitempty"`
+	Definitions  []POSDefinition   `json:"definitions,omitempty"`
+	Examples     []ExampleSentence `json:"examples,omitempty"`
+	Exchange     string            `json:"exchange,omitempty"`
+	Source       string            `json:"source"`
 }
 
 // POSDefinition groups definitions under a part of speech.
@@ -61,12 +63,19 @@ func (e *MissingCredentialsError) Error() string {
 // DisabledError signals that online translation is explicitly turned off.
 var ErrDisabled = errors.New("线上翻译已在插件设置中关闭")
 
-// DetectDirection chooses translation direction based on whether the text contains Chinese characters.
+// DetectDirection chooses translation direction based on the script of text.
+// Japanese Kana and Korean Hangul are treated as foreign scripts translated into Chinese.
 func DetectDirection(text string) (from, to string) {
-	if ContainsChinese(text) {
-		return "zh", "en"
+	if ContainsJapaneseKana(text) {
+		return LangJa, LangZhHans
 	}
-	return "en", "zh"
+	if ContainsHangul(text) {
+		return LangKo, LangZhHans
+	}
+	if ContainsChinese(text) {
+		return LangZhHans, LangEn
+	}
+	return LangAuto, LangZhHans
 }
 
 // ContainsChinese reports whether s contains at least one CJK Unified Ideograph.

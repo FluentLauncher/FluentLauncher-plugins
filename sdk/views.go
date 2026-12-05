@@ -112,14 +112,15 @@ type ViewListItem struct {
 }
 
 type ViewBlock struct {
-	Kind     string       `json:"kind"` // heading, badges, buttons, section, callout, divider, loading
-	Title    string       `json:"title,omitempty"`
-	Subtitle string       `json:"subtitle,omitempty"`
-	Text     string       `json:"text,omitempty"`
-	Muted    string       `json:"muted,omitempty"`
-	Tone     string       `json:"tone,omitempty"` // info, success, warning, danger
-	Badges   []string     `json:"badges,omitempty"`
-	Buttons  []ViewButton `json:"buttons,omitempty"`
+	Kind       string       `json:"kind"` // heading, badges, buttons, section, callout, divider, loading
+	Title      string       `json:"title,omitempty"`
+	Subtitle   string       `json:"subtitle,omitempty"`
+	Text       string       `json:"text,omitempty"`
+	Muted      string       `json:"muted,omitempty"`
+	Tone       string       `json:"tone,omitempty"` // info, success, warning, danger
+	Selectable bool         `json:"selectable,omitempty"`
+	Badges     []string     `json:"badges,omitempty"`
+	Buttons    []ViewButton `json:"buttons,omitempty"`
 }
 
 // ViewHandler is optional. Implementing it advertises the "views.v1" capability

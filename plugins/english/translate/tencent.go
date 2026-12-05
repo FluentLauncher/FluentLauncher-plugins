@@ -166,6 +166,8 @@ func ParseTencentJSON(query string, body []byte) (*RichEntry, error) {
 	var raw struct {
 		Response struct {
 			TargetText string `json:"TargetText"`
+			Source     string `json:"Source"`
+			Target     string `json:"Target"`
 			Error      *struct {
 				Code    string `json:"Code"`
 				Message string `json:"Message"`
@@ -183,10 +185,12 @@ func ParseTencentJSON(query string, body []byte) (*RichEntry, error) {
 		return nil, errors.New("腾讯云翻译返回空译文")
 	}
 	return &RichEntry{
-		Query:       query,
-		IsSentence:  !IsSingleWord(query),
-		Translation: target,
-		Source:      "腾讯云翻译 TMT",
+		Query:        query,
+		IsSentence:   !IsSingleWord(query),
+		DetectedLang: NormalizeLangCode(raw.Response.Source),
+		TargetLang:   NormalizeLangCode(raw.Response.Target),
+		Translation:  target,
+		Source:       "腾讯云翻译 TMT",
 	}, nil
 }
 
@@ -202,11 +206,25 @@ func hmacSHA256(key []byte, msg string) []byte {
 }
 
 func tencentLangCode(lang string, allowAuto bool) string {
-	switch strings.ToLower(strings.TrimSpace(lang)) {
-	case "zh", "zh-cn", "zh-hans":
+	switch NormalizeLangCode(lang) {
+	case LangZhHans:
 		return "zh"
-	case "en":
+	case LangZhHant:
+		return "zh-TW"
+	case LangEn:
 		return "en"
+	case LangJa:
+		return "ja"
+	case LangKo:
+		return "ko"
+	case LangFr:
+		return "fr"
+	case LangDe:
+		return "de"
+	case LangEs:
+		return "es"
+	case LangRu:
+		return "ru"
 	default:
 		if allowAuto {
 			return "auto"

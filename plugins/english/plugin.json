@@ -1,7 +1,7 @@
 {
   "id": "official.english",
   "name": "英语查词与生词本",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "protocolVersion": 1,
   "executable": "english.exe",
   "keywords": [
@@ -11,11 +11,11 @@
   "permissions": [
     "network"
   ],
-  "description": "离线极速查词、双语整句翻译、一键发音收藏与 SM-2 闪卡复习，支持宿主内原生页面与可置顶独立窗口。",
+  "description": "离线极速查词、多语种在线互译（中/英/日/韩/法/德/西/俄）、在线汉英反查、美/英及多语种发音、重点词提取与 SM-2 闪卡复习。",
   "icon": "assets/icon.png",
   "author": "FluentLauncher",
   "homepage": "https://github.com/FluentLauncher/FluentLauncher-plugins",
-  "usage": "输入 en 查词或复习生词，输入 fy 翻译整句；回车进入原生页面直接点击发音、收藏与翻卡复习，并可一键弹出置顶独立窗口。",
+  "usage": "输入 en 查词或复习，输入 fy 或 fy >ja / fy >en 多语种翻译；回车进入原生页面支持 ↑/↓ 盲操切词、美/英与多语种发音、译文局部划选与一键置顶独立窗口。",
   "hostServices": [
     "ui.notify",
     "settings.get",

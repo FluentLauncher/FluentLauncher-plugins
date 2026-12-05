@@ -273,6 +273,48 @@ func TestBuildTranslatorMissingCredentials(t *testing.T) {
 	}
 }
 
+func TestMultiLanguageRoutingAndCodes(t *testing.T) {
+	// Shortcut target syntax
+	if dst, txt := ParseQueryTarget(">ja 明天见"); dst != LangJa || txt != "明天见" {
+		t.Fatalf("ParseQueryTarget >ja failed: dst=%q txt=%q", dst, txt)
+	}
+	if dst, txt := ParseQueryTarget("to:ko 谢谢"); dst != LangKo || txt != "谢谢" {
+		t.Fatalf("ParseQueryTarget to:ko failed: dst=%q txt=%q", dst, txt)
+	}
+	if dst, txt := ParseQueryTarget("->en 你好世界"); dst != LangEn || txt != "你好世界" {
+		t.Fatalf("ParseQueryTarget ->en failed: dst=%q txt=%q", dst, txt)
+	}
+	if dst, txt := ParseQueryTarget("normal sentence"); dst != "" || txt != "normal sentence" {
+		t.Fatalf("ParseQueryTarget plain failed: dst=%q txt=%q", dst, txt)
+	}
+
+	// Smart direction handles Japanese Kana (with Kanji) and Korean Hangul as foreign -> zh-Hans.
+	if from, to := ResolveLangPair("日本語を勉強します", LangAuto, LangSmart); from != LangJa || to != LangZhHans {
+		t.Fatalf("Japanese smart direction failed: %s -> %s", from, to)
+	}
+	if from, to := ResolveLangPair("안녕하세요", LangAuto, LangSmart); from != LangKo || to != LangZhHans {
+		t.Fatalf("Korean smart direction failed: %s -> %s", from, to)
+	}
+	if from, to := ResolveLangPair("人工智能", LangAuto, LangSmart); from != LangZhHans || to != LangEn {
+		t.Fatalf("Chinese smart direction failed: %s -> %s", from, to)
+	}
+	// Explicit target overrides smart direction.
+	if from, to := ResolveLangPair("明天见", LangAuto, LangJa); from != LangAuto || to != LangJa {
+		t.Fatalf("explicit ja target failed: %s -> %s", from, to)
+	}
+
+	// Provider code mappings across non-English languages.
+	if baiduLangCode(LangJa, false) != "jp" || baiduLangCode(LangKo, false) != "kor" || baiduLangCode(LangFr, false) != "fra" {
+		t.Fatal("unexpected baidu multi-lang codes")
+	}
+	if tencentLangCode(LangZhHant, false) != "zh-TW" || tencentLangCode(LangJa, false) != "ja" {
+		t.Fatal("unexpected tencent multi-lang codes")
+	}
+	if googleLangCode(LangZhHant, false) != "zh-TW" || bingLangCode(LangZhHant, false) != "zh-Hant" {
+		t.Fatal("unexpected google/bing traditional chinese codes")
+	}
+}
+
 type stubTranslator struct {
 	name  string
 	entry *RichEntry

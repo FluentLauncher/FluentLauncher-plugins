@@ -95,4 +95,9 @@ func TestLocalDictRuleLemmatizationAndFormatting(t *testing.T) {
 	if !strings.Contains(ex, "过去式 implemented") || !strings.Contains(ex, "现在分词 implementing") {
 		t.Fatalf("unexpected exchange format: %q", ex)
 	}
+
+	kws := d.ExtractKeyWords("We implemented the apple strategy and stopped running.", 5)
+	if len(kws) != 1 || kws[0].Lower != "implement" {
+		t.Fatalf("expected ExtractKeyWords to pick CET6/IELTS 'implement', got %+v", kws)
+	}
 }

@@ -4,12 +4,8 @@ package audio
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,24 +19,40 @@ import (
 )
 
 var (
-	winmm            = windows.NewLazySystemDLL("winmm.dll")
-	procMciSendStrW  = winmm.NewProc("mciSendStringW")
+	winmm           = windows.NewLazySystemDLL("winmm.dll")
+	procMciSendStrW = winmm.NewProc("mciSendStringW")
 )
 
-// Player manages non-blocking pronunciation playback (cached MP3 first, Windows SAPI TTS fallback).
+// Player manages non-blocking pronunciation playback:
+// 1. Pre-resolved AudioURL (cached as MP3)
+// 2. Pluggable online TTSProviders (Youdao US/UK/CJK -> Google multi-language -> future AI TTS)
+// 3. Language-matched Windows System.Speech offline fallback
 type Player struct {
-	mu       sync.Mutex
-	cacheDir string
-	cancel   context.CancelFunc
-	client   *http.Client
+	mu        sync.Mutex
+	cacheDir  string
+	cancel    context.CancelFunc
+	client    *httpClientAlias
+	providers []TTSProvider
 }
+
+type httpClientAlias = struct{}
 
 // NewPlayer creates a Windows audio Player storing cached MP3s under cacheDir/audio.
 func NewPlayer(cacheDir string) *Player {
 	return &Player{
 		cacheDir: strings.TrimSpace(cacheDir),
-		client:   &http.Client{Timeout: 8 * time.Second},
+		providers: []TTSProvider{
+			NewYoudaoVoiceProvider(),
+			NewGoogleTTSProvider(),
+		},
 	}
+}
+
+// SetProviders replaces the pluggable TTSProvider chain (used by v1.3 AI TTS integration and tests).
+func (p *Player) SetProviders(providers ...TTSProvider) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.providers = append([]TTSProvider(nil), providers...)
 }
 
 // SetCacheDir updates the audio cache directory.
@@ -50,12 +62,20 @@ func (p *Player) SetCacheDir(cacheDir string) {
 	p.cacheDir = strings.TrimSpace(cacheDir)
 }
 
-// PlayAsync starts playing audioURL (downloaded & cached as MP3) or falls back to Windows TTS for text.
-// Any ongoing playback is canceled before starting the new one so audio does not overlap.
+// PlayAsync is a convenience wrapper around SpeakAsync for English words/sentences.
 func (p *Player) PlayAsync(text, audioURL string) error {
-	text = strings.TrimSpace(text)
-	audioURL = strings.TrimSpace(audioURL)
-	if text == "" && audioURL == "" {
+	return p.SpeakAsync(SpeakRequest{
+		Text:     text,
+		Lang:     "en",
+		AudioURL: audioURL,
+	})
+}
+
+// SpeakAsync plays pronunciation asynchronously, canceling any in-flight playback first.
+func (p *Player) SpeakAsync(req SpeakRequest) error {
+	req.Text = strings.TrimSpace(req.Text)
+	req.AudioURL = strings.TrimSpace(req.AudioURL)
+	if req.Text == "" && req.AudioURL == "" {
 		return errors.New("没有可朗读的内容")
 	}
 
@@ -66,28 +86,24 @@ func (p *Player) PlayAsync(text, audioURL string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	p.cancel = cancel
 	cacheDir := p.cacheDir
+	providers := append([]TTSProvider(nil), p.providers...)
 	p.mu.Unlock()
 
 	go func() {
 		defer cancel()
-		if audioURL != "" {
-			if path, err := p.ensureCachedAudio(ctx, cacheDir, audioURL); err == nil {
-				if err := playMP3WithMCI(ctx, path); err == nil {
-					return
-				}
+		if path, err := resolveOrSynthesizeMP3(ctx, cacheDir, req, providers); err == nil && path != "" {
+			if err := playMP3WithMCI(ctx, path); err == nil {
+				return
 			}
 		}
-		if text != "" && ctx.Err() == nil {
-			_ = speakWithWindowsTTS(ctx, text)
+		if req.Text != "" && ctx.Err() == nil {
+			_ = speakWithWindowsTTS(ctx, req.Text, windowsCulturePrefix(req.Lang, req.Accent))
 		}
 	}()
 	return nil
 }
 
-func (p *Player) ensureCachedAudio(ctx context.Context, cacheDir, audioURL string) (string, error) {
-	if !strings.HasPrefix(audioURL, "http://") && !strings.HasPrefix(audioURL, "https://") {
-		return "", errors.New("不支持的音频 URL")
-	}
+func resolveOrSynthesizeMP3(ctx context.Context, cacheDir string, req SpeakRequest, providers []TTSProvider) (string, error) {
 	if cacheDir == "" {
 		cacheDir = os.TempDir()
 	}
@@ -96,33 +112,35 @@ func (p *Player) ensureCachedAudio(ctx context.Context, cacheDir, audioURL strin
 		return "", err
 	}
 
-	sum := sha256.Sum256([]byte(audioURL))
-	target := filepath.Join(audioDir, hex.EncodeToString(sum[:12])+".mp3")
-	if info, err := os.Stat(target); err == nil && info.Size() > 128 {
+	target := filepath.Join(audioDir, cacheKeyForSpeak(req)+".mp3")
+	if info, err := os.Stat(target); err == nil && info.Size() > 256 {
 		return target, nil
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, audioURL, nil)
-	if err != nil {
+	var data []byte
+	var err error
+	if strings.HasPrefix(req.AudioURL, "http://") || strings.HasPrefix(req.AudioURL, "https://") {
+		data, err = fetchMP3(ctx, nil, req.AudioURL)
+	}
+	if len(data) == 0 && req.Text != "" {
+		for _, prov := range providers {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			d, perr := prov.SynthesizeMP3(ctx, req)
+			if perr == nil && len(d) >= 256 {
+				data = d
+				err = nil
+				break
+			}
+			err = perr
+		}
+	}
+	if len(data) < 256 {
+		if err == nil {
+			err = errors.New("未获取到有效音频")
+		}
 		return "", err
-	}
-	req.Header.Set("User-Agent", "FluentLauncher-EnglishPlugin/1.0")
-
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("音频下载失败 (HTTP %d)", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return "", err
-	}
-	if len(data) < 128 {
-		return "", errors.New("音频文件过小")
 	}
 
 	tmp, err := os.CreateTemp(audioDir, "mp3-*.tmp")
@@ -204,20 +222,22 @@ func mciQuery(cmd string) (string, error) {
 	return strings.TrimSpace(windows.UTF16ToString(buf[:])), nil
 }
 
-func speakWithWindowsTTS(ctx context.Context, text string) error {
-	// Sanitize text for single-quoted PowerShell literal to avoid any injection.
+func speakWithWindowsTTS(ctx context.Context, text, culturePrefix string) error {
 	safe := strings.ReplaceAll(text, "\r", " ")
 	safe = strings.ReplaceAll(safe, "\n", " ")
 	if runes := []rune(safe); len(runes) > 400 {
 		safe = string(runes[:400])
 	}
 	safe = strings.ReplaceAll(safe, "'", "''")
+	safeCulture := strings.ReplaceAll(culturePrefix, "'", "")
 
 	script := fmt.Sprintf(
 		"Add-Type -AssemblyName System.Speech; "+
 			"$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "+
+			"$v = $s.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.Name -like '%s*' } | Select-Object -First 1; "+
+			"if ($v) { $s.SelectVoice($v.VoiceInfo.Name) }; "+
 			"$s.Rate = 0; $s.Speak('%s'); $s.Dispose()",
-		safe,
+		safeCulture, safe,
 	)
 
 	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)

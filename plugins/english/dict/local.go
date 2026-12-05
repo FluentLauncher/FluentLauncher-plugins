@@ -548,3 +548,126 @@ func FormatExchange(exchange string) string {
 	}
 	return strings.Join(out, " · ")
 }
+
+// ExtractKeyWords scans an English passage offline using the compact dictionary
+// and returns up to limit high-value exam words (IELTS/TOEFL/GRE/CET6/KY),
+// lemmatized and deduplicated in reading order.
+func (d *LocalDict) ExtractKeyWords(text string, limit int) []WordEntry {
+	if limit <= 0 || strings.TrimSpace(text) == "" {
+		return nil
+	}
+	d.mu.RLock()
+	ready := len(d.entries) > 0
+	d.mu.RUnlock()
+	if !ready {
+		return nil
+	}
+
+	tokens := splitEnglishTokens(text)
+	seen := make(map[string]bool)
+	type scored struct {
+		entry WordEntry
+		score int
+		order int
+	}
+	var found []scored
+
+	for idx, tok := range tokens {
+		if len(tok) < 4 {
+			continue
+		}
+		res := d.Lookup(tok)
+		e := res.Lemma
+		if e == nil {
+			e = res.Exact
+		}
+		if e == nil || seen[e.Lower] {
+			continue
+		}
+		score := examWordScore(e.Tags)
+		if score <= 0 {
+			continue
+		}
+		seen[e.Lower] = true
+		found = append(found, scored{entry: *e, score: score, order: idx})
+	}
+
+	if len(found) == 0 {
+		return nil
+	}
+	sort.SliceStable(found, func(i, j int) bool {
+		if found[i].score != found[j].score {
+			return found[i].score > found[j].score
+		}
+		return found[i].order < found[j].order
+	})
+	if len(found) > limit {
+		found = found[:limit]
+	}
+	// Restore reading order among the selected top keywords.
+	sort.Slice(found, func(i, j int) bool { return found[i].order < found[j].order })
+
+	out := make([]WordEntry, len(found))
+	for i, s := range found {
+		out[i] = s.entry
+	}
+	return out
+}
+
+func splitEnglishTokens(s string) []string {
+	var tokens []string
+	start := -1
+	for i := 0; i <= len(s); i++ {
+		var isLetter bool
+		if i < len(s) {
+			c := s[i]
+			isLetter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		}
+		if isLetter {
+			if start < 0 {
+				start = i
+			}
+		} else if start >= 0 {
+			tokens = append(tokens, strings.ToLower(s[start:i]))
+			start = -1
+		}
+	}
+	return tokens
+}
+
+func examWordScore(tags []string) int {
+	if len(tags) == 0 {
+		return 0
+	}
+	hasBasic := false
+	score := 0
+	for _, t := range tags {
+		switch t {
+		case "ZK":
+			hasBasic = true
+		case "GK":
+			score += 1
+		case "CET4":
+			score += 3
+		case "CET6":
+			score += 12
+		case "KY":
+			score += 14
+		case "IELTS":
+			score += 18
+		case "TOEFL":
+			score += 18
+		case "GRE":
+			score += 22
+		}
+	}
+	// Skip very elementary middle-school words unless they also appear in advanced exams.
+	if hasBasic && score < 18 {
+		return 0
+	}
+	if score < 12 {
+		return 0
+	}
+	return score
+}
+

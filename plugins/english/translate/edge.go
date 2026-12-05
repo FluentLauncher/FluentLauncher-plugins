@@ -374,6 +374,9 @@ func (e *EdgeTranslator) doEdgeJWTTranslate(ctx context.Context, token, text, fr
 // ParseMicrosoftTranslateJSON parses the shared Microsoft Translator v3 / Bing ttranslatev3 JSON array.
 func ParseMicrosoftTranslateJSON(query string, body []byte, source string) (*RichEntry, error) {
 	var payload []struct {
+		DetectedLanguage *struct {
+			Language string `json:"language"`
+		} `json:"detectedLanguage"`
 		Translations []struct {
 			Text string `json:"text"`
 			To   string `json:"to"`
@@ -389,20 +392,40 @@ func ParseMicrosoftTranslateJSON(query string, body []byte, source string) (*Ric
 	if translated == "" {
 		return nil, errors.New("微软翻译返回空译文")
 	}
+	detected := ""
+	if payload[0].DetectedLanguage != nil {
+		detected = NormalizeLangCode(payload[0].DetectedLanguage.Language)
+	}
 	return &RichEntry{
-		Query:       query,
-		IsSentence:  !IsSingleWord(query),
-		Translation: translated,
-		Source:      source,
+		Query:        query,
+		IsSentence:   !IsSingleWord(query),
+		DetectedLang: detected,
+		TargetLang:   NormalizeLangCode(payload[0].Translations[0].To),
+		Translation:  translated,
+		Source:       source,
 	}, nil
 }
 
 func bingLangCode(lang string, allowAutoDetect bool) string {
-	switch strings.ToLower(strings.TrimSpace(lang)) {
-	case "zh", "zh-cn", "zh-hans", "zh-chs":
+	switch NormalizeLangCode(lang) {
+	case LangZhHans:
 		return "zh-Hans"
-	case "en":
+	case LangZhHant:
+		return "zh-Hant"
+	case LangEn:
 		return "en"
+	case LangJa:
+		return "ja"
+	case LangKo:
+		return "ko"
+	case LangFr:
+		return "fr"
+	case LangDe:
+		return "de"
+	case LangEs:
+		return "es"
+	case LangRu:
+		return "ru"
 	default:
 		if allowAutoDetect {
 			return "auto-detect"

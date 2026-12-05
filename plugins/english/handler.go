@@ -56,6 +56,7 @@ type englishPlugin struct {
 	googleTr  *translate.GoogleTranslator
 	cache     *translate.Cache
 	store     *vocab.Store
+	state     *userStateStore
 	player    *audio.Player
 
 	// Optional hook for tests to override translator creation.
@@ -84,6 +85,7 @@ func newEnglishPlugin() *englishPlugin {
 		googleTr:  translate.NewGoogleTranslator(),
 		cache:     translate.NewCache(cacheDir),
 		store:     vocab.NewStore(dataDir),
+		state:     newUserStateStore(dataDir),
 		player:    audio.NewPlayer(cacheDir),
 		metaMap:   make(map[string]cachedResultMeta),
 	}
@@ -119,6 +121,9 @@ func (p *englishPlugin) SetHost(host pluginsdk.Host) {
 	if dd != "" {
 		if err := p.store.SetDataDir(dd); err != nil {
 			log.Printf("load vocab from %s: %v", dd, err)
+		}
+		if p.state != nil {
+			p.state.SetDataDir(dd)
 		}
 		customDict := filepath.Join(dd, "dict.tsv.gz")
 		if info, err := os.Stat(customDict); err == nil && !info.IsDir() {
@@ -197,10 +202,11 @@ func (p *englishPlugin) Query(ctx context.Context, q pluginsdk.Query) ([]plugins
 
 	switch kw {
 	case "fy":
-		if translate.IsSingleWord(text) {
+		explicitTarget, stripped := translate.ParseQueryTarget(text)
+		if explicitTarget == "" && translate.IsSingleWord(stripped) {
 			if ld := p.currentLocalDict(); ld.Wait(ctx) == nil {
-				if res := ld.Lookup(text); res.Exact != nil || res.Lemma != nil {
-					return p.queryWord(ctx, text, cfg)
+				if res := ld.Lookup(stripped); res.Exact != nil || res.Lemma != nil {
+					return p.queryWord(ctx, stripped, cfg)
 				}
 			}
 		}
@@ -542,7 +548,16 @@ func (p *englishPlugin) queryTranslate(ctx context.Context, text string, cfg Con
 		}}, nil
 	}
 
-	from, to := translate.DetectDirection(text)
+	explicitTarget, stripped := translate.ParseQueryTarget(text)
+	if stripped != "" {
+		text = stripped
+	}
+	var from, to string
+	if explicitTarget != "" {
+		from, to = translate.ResolveLangPair(text, translate.LangAuto, explicitTarget)
+	} else {
+		from, to = translate.DetectDirection(text)
+	}
 	cacheKey := fmt.Sprintf("%s|%s|%s|%s", cfg.TranslateProvider, from, to, text)
 
 	var cached translate.RichEntry
@@ -579,6 +594,10 @@ func (p *englishPlugin) queryTranslate(ctx context.Context, text string, cfg Con
 			return p.buildTranslateConfigErrorResult(text, err), nil
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
+			viewParams := map[string]string{"text": text}
+			if explicitTarget != "" {
+				viewParams["target"] = explicitTarget
+			}
 			actions := []pluginsdk.Action{}
 			if p.supportsViews() {
 				actions = append(actions,
@@ -586,13 +605,13 @@ func (p *englishPlugin) queryTranslate(ctx context.Context, text string, cfg Con
 						ID:    "view:translate",
 						Title: "在翻译页面中继续异步翻译",
 						Kind:  pluginsdk.KindOpenView,
-						Value: encodeOpenViewAction(viewTabTranslate, map[string]string{"text": text}, false),
+						Value: encodeOpenViewAction(viewTabTranslate, viewParams, false),
 					},
 					pluginsdk.Action{
 						ID:    "view:translate-window",
 						Title: "在独立窗口翻译",
 						Kind:  pluginsdk.KindOpenView,
-						Value: encodeOpenViewAction(viewTabTranslate, map[string]string{"text": text}, true),
+						Value: encodeOpenViewAction(viewTabTranslate, viewParams, true),
 					},
 				)
 			}
@@ -618,6 +637,9 @@ func (p *englishPlugin) queryTranslate(ctx context.Context, text string, cfg Con
 		}}, nil
 	}
 
+	if entry.TargetLang == "" {
+		entry.TargetLang = to
+	}
 	p.cache.Set("tr", cacheKey, entry)
 	return p.buildTranslateResults(entry, from, to, false), nil
 }
@@ -669,11 +691,18 @@ func (p *englishPlugin) buildTranslateConfigErrorResult(text string, err error) 
 }
 
 func (p *englishPlugin) buildTranslateResults(entry *translate.RichEntry, from, to string, fromCache bool) []pluginsdk.Result {
-	dirLabel := "英 → 中"
-	speakText := entry.Query
-	if from == "zh" && to == "en" {
-		dirLabel = "中 → 英"
-		speakText = entry.Translation
+	resolvedFrom := from
+	if entry.DetectedLang != "" && entry.DetectedLang != translate.LangAuto {
+		resolvedFrom = entry.DetectedLang
+	}
+	resolvedTo := to
+	if entry.TargetLang != "" && entry.TargetLang != translate.LangAuto {
+		resolvedTo = entry.TargetLang
+	}
+	dirLabel := fmt.Sprintf("%s → %s", translate.LangLabel(resolvedFrom), translate.LangLabel(resolvedTo))
+	speakText := entry.Translation
+	if resolvedTo == translate.LangZhHans || resolvedTo == translate.LangZhHant {
+		speakText = entry.Query
 	}
 	sourceLabel := entry.Source
 	if fromCache {
@@ -730,18 +759,22 @@ func (p *englishPlugin) buildTranslateResults(entry *translate.RichEntry, from, 
 		{ID: "copy:trans", Title: "复制译文", Kind: pluginsdk.KindCopyText, Value: entry.Translation},
 	}
 	if p.supportsViews() {
+		viewParams := map[string]string{"text": entry.Query}
+		if resolvedTo != "" && resolvedTo != translate.LangAuto {
+			viewParams["target"] = resolvedTo
+		}
 		actions = append(actions,
 			pluginsdk.Action{
 				ID:    "view:translate",
-				Title: "在翻译页面查看 / 切换引擎 / 朗读",
+				Title: "在翻译页面查看 / 切换语种与引擎 / 朗读",
 				Kind:  pluginsdk.KindOpenView,
-				Value: encodeOpenViewAction(viewTabTranslate, map[string]string{"text": entry.Query}, false),
+				Value: encodeOpenViewAction(viewTabTranslate, viewParams, false),
 			},
 			pluginsdk.Action{
 				ID:    "view:translate-window",
 				Title: "在独立窗口打开翻译",
 				Kind:  pluginsdk.KindOpenView,
-				Value: encodeOpenViewAction(viewTabTranslate, map[string]string{"text": entry.Query}, true),
+				Value: encodeOpenViewAction(viewTabTranslate, viewParams, true),
 			},
 		)
 	}

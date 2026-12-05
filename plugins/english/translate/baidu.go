@@ -105,6 +105,8 @@ func BaiduSign(appID, q, salt, secret string) string {
 // ParseBaiduJSON parses Baidu Translate general and dictionary edition JSON payloads.
 func ParseBaiduJSON(query string, body []byte) (*RichEntry, error) {
 	var raw struct {
+		From        string `json:"from"`
+		To          string `json:"to"`
 		ErrorCode   string `json:"error_code"`
 		ErrorMsg    string `json:"error_msg"`
 		TransResult []struct {
@@ -130,10 +132,12 @@ func ParseBaiduJSON(query string, body []byte) (*RichEntry, error) {
 		}
 	}
 	entry := &RichEntry{
-		Query:       query,
-		IsSentence:  !IsSingleWord(query),
-		Translation: strings.Join(lines, "\n"),
-		Source:      "百度翻译",
+		Query:        query,
+		IsSentence:   !IsSingleWord(query),
+		DetectedLang: NormalizeLangCode(raw.From),
+		TargetLang:   NormalizeLangCode(raw.To),
+		Translation:  strings.Join(lines, "\n"),
+		Source:       "百度翻译",
 	}
 
 	// Parse optional dictionary edition JSON string inside trans_result[0].dict.
@@ -183,11 +187,25 @@ func parseBaiduDictPayload(dictStr string, entry *RichEntry) {
 }
 
 func baiduLangCode(lang string, allowAuto bool) string {
-	switch strings.ToLower(strings.TrimSpace(lang)) {
-	case "zh", "zh-cn", "zh-hans":
+	switch NormalizeLangCode(lang) {
+	case LangZhHans:
 		return "zh"
-	case "en":
+	case LangZhHant:
+		return "cht"
+	case LangEn:
 		return "en"
+	case LangJa:
+		return "jp"
+	case LangKo:
+		return "kor"
+	case LangFr:
+		return "fra"
+	case LangDe:
+		return "de"
+	case LangEs:
+		return "spa"
+	case LangRu:
+		return "ru"
 	default:
 		if allowAuto {
 			return "auto"

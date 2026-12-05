@@ -20,6 +20,8 @@ type FreeDictEntry struct {
 	PhoneticUK  string          `json:"phoneticUk,omitempty"`
 	PhoneticUS  string          `json:"phoneticUs,omitempty"`
 	AudioURL    string          `json:"audioUrl,omitempty"`
+	AudioURLUS  string          `json:"audioUrlUs,omitempty"`
+	AudioURLUK  string          `json:"audioUrlUk,omitempty"`
 	Definitions []POSDefinition `json:"definitions,omitempty"`
 	Examples    []string        `json:"examples,omitempty"`
 	FetchedAt   time.Time       `json:"fetchedAt,omitempty"`
@@ -133,12 +135,18 @@ func ParseFreeDictJSON(word string, body []byte) (*FreeDictEntry, error) {
 				if entry.PhoneticUS == "" && text != "" {
 					entry.PhoneticUS = text
 				}
+				if entry.AudioURLUS == "" && audio != "" {
+					entry.AudioURLUS = audio
+				}
 				if entry.AudioURL == "" && audio != "" {
 					entry.AudioURL = audio
 				}
 			} else if strings.Contains(lowerAudio, "-uk.") || strings.Contains(lowerAudio, "_uk.") {
 				if entry.PhoneticUK == "" && text != "" {
 					entry.PhoneticUK = text
+				}
+				if entry.AudioURLUK == "" && audio != "" {
+					entry.AudioURLUK = audio
 				}
 				if fallbackAudio == "" && audio != "" {
 					fallbackAudio = audio

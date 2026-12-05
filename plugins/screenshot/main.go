@@ -61,18 +61,18 @@ func (h handler) Execute(ctx context.Context, req pluginsdk.ExecuteRequest) erro
 	if req.ResultID != req.ActionID {
 		return errors.New("截图动作与结果不匹配")
 	}
-	return h.execute(ctx, req.ActionID)
+	return h.execute(ctx, req.ActionID, true)
 }
 
 func (h handler) ExecuteCommand(ctx context.Context, req pluginsdk.ExecuteCommandRequest) error {
-	return h.execute(ctx, req.CommandID)
+	return h.execute(ctx, req.CommandID, false)
 }
 
 func (h handler) HasActivity(context.Context) (bool, error) {
 	return h.desktop.active.Load() != 0 || h.desktop.capturing.Load(), nil
 }
 
-func (h handler) execute(ctx context.Context, id string) error {
+func (h handler) execute(ctx context.Context, id string, waitSurface bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -91,7 +91,7 @@ func (h handler) execute(ctx context.Context, id string) error {
 		if !h.desktop.capturing.CompareAndSwap(false, true) {
 			return errors.New("已有截图正在进行，请先完成或取消")
 		}
-		if err := h.desktop.post(func() { h.desktop.startCapture(id) }); err != nil {
+		if err := h.desktop.post(func() { h.desktop.startCapture(id, waitSurface) }); err != nil {
 			h.desktop.capturing.Store(false)
 			return err
 		}

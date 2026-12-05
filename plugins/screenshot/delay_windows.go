@@ -91,7 +91,7 @@ func (w *delayWindow) tick() {
 		w.d.captureAfterDelay()
 		return
 	}
-	w.d.startCapture("region")
+	w.d.startCapture("region", true)
 }
 
 func (w *delayWindow) handle(msg uint32, wparam, lparam uintptr) uintptr {

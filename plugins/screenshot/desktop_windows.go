@@ -282,7 +282,7 @@ func (d *desktop) command(id string) {
 	}
 }
 
-func (d *desktop) startCapture(id string) {
+func (d *desktop) startCapture(id string, waitSurface bool) {
 	if d.selection != nil {
 		d.capturing.Store(false)
 		return
@@ -307,10 +307,14 @@ func (d *desktop) startCapture(id string) {
 			call(user32, "ShowWindow", p.shadow, 0)
 		}
 	}
-	// The RPC returns before capturing. Let the host hide its panel, then wait
-	// for DWM to present the composite before copying the physical desktop.
+	// When invoked from the search bar or after a countdown, let DWM finish
+	// hiding transient surfaces (launcher panel, countdown pill, or excluded
+	// pins) before copying the physical desktop. Global hotkeys capture
+	// immediately when no transient window needs to vanish.
 	go func() {
-		time.Sleep(100 * time.Millisecond)
+		if waitSurface || (excludePins && len(d.pins) > 0) {
+			time.Sleep(100 * time.Millisecond)
+		}
 		call(dwmapi, "DwmFlush")
 		img, err := captureScreen(bounds)
 		// Windows are listed with the frame they belong to, not when hovered later.

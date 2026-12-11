@@ -123,5 +123,30 @@
       "en": "Type en for dictionary/review or fy / fy >ja for translation; bind global selection lookup in Shortcuts; optionally configure AI/TTS keys for neural voices and writing polish.",
       "zh-Hant": "輸入 en 查詞或複習，輸入 fy 或 fy >ja 翻譯；可在快捷鍵頁綁定「劃詞查詞與翻譯」一键查譯。"
     }
+  },
+  {
+    "id": "official.monitor",
+    "name": {
+      "zh-Hans": "桌面监控",
+      "en": "System Monitor",
+      "zh-Hant": "桌面監控"
+    },
+    "summary": {
+      "zh-Hans": "轻量原生系统监控：CPU、内存、多 GPU 温度功耗、实时与今日累计流量、磁盘与电池；支持透明悬浮窗与 Win11 任务栏内嵌。",
+      "en": "Lightweight native Windows 11 monitor for CPU, RAM, multi-GPU temp/power, live & daily traffic, disk I/O, and battery with floating translucent overlay and taskbar embedding.",
+      "zh-Hant": "輕量原生系統監控：CPU、記憶體、多 GPU 溫度功耗、即時與今日累計流量、磁碟與電池；支援透明懸浮窗與 Win11 工作列內嵌。"
+    },
+    "author": "FluentLauncher",
+    "homepage": "https://github.com/FluentLauncher/FluentLauncher-plugins",
+    "description": {
+      "zh-Hans": "零内核驱动原生 Windows 11 桌面与任务栏系统监控插件：实时采集 CPU 占用与频率、物理/提交内存、多 GPU 占用/显存（免驱读取 N 卡温度功耗风扇）、实时上下行网速与今日累计流量、磁盘读写/空间、电池电量，以及可选 HWiNFO64 共享内存 CPU 温度桥接。悬浮窗跟随启动器亚克力主题并支持现代卡片、极简胶囊、60 秒折线仪表三种风格切换，支持锁定、鼠标穿透、全屏自动隐藏、任务栏内嵌及原生详细监控面板。",
+      "en": "Zero-driver native Windows 11 desktop and taskbar monitor plugin: tracks CPU load & clock, RAM/commit, multi-GPU usage/VRAM (with driverless NVIDIA temp/power/fan), live & daily cumulative network traffic, disk I/O & space, battery status, plus optional HWiNFO64 shared-memory CPU sensor bridge. Features theme-synced translucent floating widget (card, compact pill, and 60s sparkline modes), click-through lock, fullscreen auto-hide, Win11 taskbar embedding, and native dashboard view.",
+      "zh-Hant": "零核心驅動原生 Windows 11 桌面與工作列系統監控外掛：即時監測 CPU、記憶體、多 GPU（免驅讀取 N 卡溫度功耗）、即時與今日累計流量、磁碟讀寫與電池，並支援 HWiNFO64 共享記憶體感測器橋接。懸浮窗跟隨主題材質並可切換卡片/膠囊/折線圖三種風格，支援滑鼠穿透、全螢幕自動隱藏、工作列內嵌與原生詳細面板。"
+    },
+    "usage": {
+      "zh-Hans": "启用后随启动器自动常驻，或输入 mon / 监控 打开实时概览与详细面板；右键悬浮窗或任务栏监控可切换风格、锁定位置、开启鼠标穿透或内嵌任务栏。",
+      "en": "Starts automatically with FluentLauncher when enabled, or type mon to view live stats and open the dashboard. Right-click the floating or taskbar widget to switch styles, lock position, toggle click-through, or embed into the taskbar.",
+      "zh-Hant": "啟用後隨啟動器自動常駐，或輸入 mon / 監控 開啟即時概覽與詳細面板；右鍵懸浮窗或工作列監控可切換風格、鎖定位置、開啟滑鼠穿透或內嵌工作列。"
+    }
   }
 ]

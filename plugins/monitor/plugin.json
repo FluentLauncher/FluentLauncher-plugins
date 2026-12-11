@@ -1,0 +1,271 @@
+{
+  "id": "official.monitor",
+  "name": "桌面监控",
+  "version": "1.0.0",
+  "protocolVersion": 1,
+  "executable": "monitor.exe",
+  "backgroundStartup": true,
+  "keywords": [
+    "mon",
+    "monitor",
+    "sys",
+    "监控",
+    "网速",
+    "cpu",
+    "gpu",
+    "内存"
+  ],
+  "permissions": [],
+  "description": "轻量原生 Windows 11 桌面与任务栏系统监控：实时监测 CPU、内存、多 GPU（含 N/A 卡温度与功耗）、实时与今日累计流量、磁盘读写、电池功率与硬件传感器；支持透明亚克力悬浮窗（卡片/极简胶囊/折线图切换）、任务栏内嵌与原生详细面板。",
+  "icon": "assets/icon.png",
+  "author": "FluentLauncher",
+  "homepage": "https://github.com/FluentLauncher/FluentLauncher-plugins",
+  "usage": "启用后随启动器自动常驻，或输入 mon / 监控 查看实时状态并打开详细面板。右键悬浮窗或任务栏监控可快速切换风格、锁定位置、开启鼠标穿透或内嵌任务栏；可在快捷键页配置全局开关。",
+  "hostServices": [
+    "ui.notify",
+    "settings.get",
+    "settings.set",
+    "clipboard.writeText",
+    "shell.open",
+    "view.open",
+    "view.update",
+    "view.close"
+  ],
+  "commands": [
+    {
+      "id": "toggle-float",
+      "title": "显示/隐藏桌面悬浮监控窗",
+      "description": "切换桌面透明悬浮监控小窗的显示与隐藏",
+      "scope": "global",
+      "defaultShortcuts": [
+        "Ctrl+Alt+M"
+      ],
+      "activation": "invoke"
+    },
+    {
+      "id": "toggle-taskbar",
+      "title": "显示/隐藏任务栏内嵌监控",
+      "description": "在 Windows 11 任务栏空白区显示或隐藏紧凑监控条",
+      "scope": "global",
+      "defaultShortcuts": [],
+      "activation": "invoke"
+    },
+    {
+      "id": "toggle-clickthrough",
+      "title": "切换悬浮窗鼠标穿透",
+      "description": "开启后鼠标点击直接穿透悬浮窗，不影响底层窗口操作",
+      "scope": "global",
+      "defaultShortcuts": [],
+      "activation": "invoke"
+    },
+    {
+      "id": "cycle-style",
+      "title": "切换悬浮窗显示风格",
+      "description": "在现代卡片、极简胶囊与折线仪表三种风格间循环切换",
+      "scope": "global",
+      "defaultShortcuts": [],
+      "activation": "invoke"
+    },
+    {
+      "id": "open-dashboard",
+      "title": "打开系统监控详细面板",
+      "description": "在启动器原生独立窗口中查看全指标、Top 进程排行与硬件传感器",
+      "scope": "global",
+      "defaultShortcuts": [],
+      "activation": "invoke"
+    }
+  ],
+  "settings": [
+    {
+      "id": "showFloat",
+      "title": "显示桌面悬浮透明小窗",
+      "description": "在桌面显示跟随主题材质的悬浮监控小窗",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "showTaskbar",
+      "title": "内嵌到 Windows 11 任务栏",
+      "description": "在任务栏空白区域以双行透明样式显示紧凑监控条",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "id": "floatStyle",
+      "title": "悬浮窗显示风格",
+      "description": "card：现代进度条卡片；compact：单行极简胶囊；graph：带 60 秒折线趋势图",
+      "type": "choice",
+      "options": [
+        "card",
+        "compact",
+        "graph"
+      ],
+      "default": "card"
+    },
+    {
+      "id": "refreshMs",
+      "title": "刷新间隔（毫秒）",
+      "description": "采样与界面更新周期，推荐 1000ms 以保持极低 CPU 占用",
+      "type": "choice",
+      "options": [
+        "500",
+        "1000",
+        "2000"
+      ],
+      "default": "1000"
+    },
+    {
+      "id": "followHostTheme",
+      "title": "材质与透明度跟随启动器主题",
+      "description": "同步启动器的亚克力模糊、渐变与透明度设置；关闭后使用下方独立透明度",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "opacity",
+      "title": "悬浮窗独立背景不透明度",
+      "description": "关闭「跟随启动器主题」时生效（0.15 到 1.0），文字与图表始终保持清晰",
+      "type": "number",
+      "min": 0.15,
+      "max": 1,
+      "default": 0.72
+    },
+    {
+      "id": "lockPosition",
+      "title": "锁定悬浮窗位置",
+      "description": "禁止鼠标拖拽悬浮窗，防止误触移动",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "id": "clickThrough",
+      "title": "悬浮窗鼠标穿透",
+      "description": "鼠标点击直接穿透悬浮窗；可通过快捷键、设置或任务栏右键解除",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "id": "hideOnFullscreen",
+      "title": "全屏应用时自动隐藏",
+      "description": "运行全屏游戏、视频或演示文稿时自动隐藏悬浮窗与任务栏监控",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "showCPU",
+      "title": "显示 CPU 占用与频率",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "showMem",
+      "title": "显示内存占用",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "showGPU",
+      "title": "显示 GPU 占用与显存",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "showNet",
+      "title": "显示实时上下行网速",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "showDisk",
+      "title": "悬浮窗显示磁盘读写速率",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "id": "showTemp",
+      "title": "显示硬件温度（GPU / NVMe / CPU）",
+      "description": "免驱直读 N/A 卡与 NVMe/ACPI 温度；若运行 HWiNFO64 共享内存可自动补齐 CPU 封装温度",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "showBattery",
+      "title": "笔记本显示电池电量与状态",
+      "description": "台式机无电池时自动隐藏",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "netUnit",
+      "title": "网速单位",
+      "description": "auto：自动切换 B/KB/MB/s；kbps：固定 KB/s；mbps：比特率 Mbps",
+      "type": "choice",
+      "options": [
+        "auto",
+        "kbps",
+        "mbps"
+      ],
+      "default": "auto"
+    },
+    {
+      "id": "netAdapter",
+      "title": "指定监听网卡（可选）",
+      "description": "填写网卡名称关键词（如 Wi-Fi、Ethernet），留空自动统计所有活跃物理网卡",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "id": "taskbarMetrics",
+      "title": "任务栏显示内容",
+      "description": "net_cpu_mem：网速+CPU/内存；all：网速+CPU/内存/GPU；net_only：仅实时网速；cpu_mem_gpu：CPU/内存/GPU",
+      "type": "choice",
+      "options": [
+        "net_cpu_mem",
+        "all",
+        "net_only",
+        "cpu_mem_gpu"
+      ],
+      "default": "net_cpu_mem"
+    },
+    {
+      "id": "taskbarOffsetX",
+      "title": "任务栏水平偏移微调（像素）",
+      "description": "正值向右、负值向左，用于微调不同任务栏布局下的贴合位置",
+      "type": "number",
+      "min": -800,
+      "max": 800,
+      "default": 0
+    },
+    {
+      "id": "alertEnabled",
+      "title": "启用高负载系统通知告警",
+      "description": "当 CPU、内存或温度持续超过下方阈值时发送系统轻提示（每类冷却 60 秒）",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "id": "cpuAlertThreshold",
+      "title": "CPU 高负载阈值（%）",
+      "type": "number",
+      "min": 50,
+      "max": 100,
+      "default": 90
+    },
+    {
+      "id": "memAlertThreshold",
+      "title": "内存高负载阈值（%）",
+      "type": "number",
+      "min": 50,
+      "max": 100,
+      "default": 90
+    },
+    {
+      "id": "tempAlertThreshold",
+      "title": "温度告警阈值（°C）",
+      "type": "number",
+      "min": 50,
+      "max": 105,
+      "default": 85
+    }
+  ]
+}

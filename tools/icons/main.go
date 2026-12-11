@@ -16,7 +16,7 @@ const scale = 4
 var ink = color.RGBA{245, 250, 255, 255}
 
 func main() {
-	for _, name := range []string{"echo", "devtools", "clipboard", "screenshot", "english"} {
+	for _, name := range []string{"echo", "devtools", "clipboard", "screenshot", "english", "monitor"} {
 		canvas := image.NewRGBA(image.Rect(0, 0, 256*scale, 256*scale))
 		for y := range canvas.Bounds().Dy() {
 			for x := range canvas.Bounds().Dx() {
@@ -53,6 +53,25 @@ func main() {
 				{160, 94, 192, 94},
 				{160, 128, 192, 128},
 				{160, 162, 184, 162},
+			} {
+				line(p[0], p[1], p[2], p[3])
+			}
+		case "monitor":
+			// Rounded monitor bezel + live activity pulse waveform + stand
+			for _, p := range [][4]float64{
+				{60, 74, 196, 74},
+				{196, 74, 196, 166},
+				{196, 166, 60, 166},
+				{60, 166, 60, 74},
+				{106, 166, 106, 188},
+				{150, 166, 150, 188},
+				{88, 188, 168, 188},
+				{76, 128, 98, 128},
+				{98, 128, 114, 96},
+				{114, 96, 134, 148},
+				{134, 148, 152, 114},
+				{152, 114, 164, 128},
+				{164, 128, 180, 128},
 			} {
 				line(p[0], p[1], p[2], p[3])
 			}

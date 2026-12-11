@@ -110,7 +110,7 @@ SDK 可选实现 `ThemeHandler.SetTheme(context.Context, Theme) error`，initial
 
 可选 `SettingsHandler.SettingsChanged(context.Context) error` 声明 settings 能力。宿主配置改变后只通知已运行进程，不启动休眠插件。处理器通过 settings.get 重读，UI 操作入队，不等待绘制。
 
-Manifest 可选 icon（包内 PNG）、author、homepage、usage、settings。设置类型为 text / bool / choice / number，必须声明合法 default；choice 提供字符串 options，number 可选 min / max。宿主生成原生控件，约 400ms 后保存到独立 plugin-data/<id>/config.json，升级和卸载均不删除插件数据。
+Manifest 可选 icon（包内 PNG）、author、homepage、usage、settings、`backgroundStartup`（bool）。声明 `"backgroundStartup": true` 的已启用插件会在新版宿主启动完成后异步拉起并握手，配合 `ActivityHandler` 实现桌面常驻。设置类型为 text / bool / choice / number，必须声明合法 default；choice 提供字符串 options，number 可选 min / max。宿主生成原生控件，约 400ms 后保存到独立 plugin-data/<id>/config.json，升级和卸载均不删除插件数据。
 
 官方 echo 演示查询内读取插件配置、结果动作调用宿主通知，并在旧宿主保留普通回显。新 API 需发布新的 SDK 标签后才能由第三方引用，已发布的 sdk/v0.1.0 不含这些类型。SDK 与宿主维护独立的标准库 RPC peer，修改帧路由和取消逻辑时应同步两端并运行嵌套调用回归。
 

@@ -60,12 +60,33 @@ type storageTemperatureDataDesc struct {
 }
 
 type tempCollector struct {
-	lastNVMeCheck   time.Time
-	nvmeTempC       float64
-	hasNVMeTemp     bool
-	nvmeName        string
-	pawnIOChecked   bool
-	pawnIODetected  bool
+	lastNVMeCheck    time.Time
+	nvmeTempC        float64
+	hasNVMeTemp      bool
+	nvmeName         string
+	lastPawnCheck    time.Time
+	pawnIODetected   bool
+	directPawn       *pawnIOReader
+	directPawnTried  bool
+}
+
+func (t *tempCollector) close() {
+	if t != nil && t.directPawn != nil {
+		t.directPawn.close()
+		t.directPawn = nil
+	}
+}
+
+func (t *tempCollector) resetPawnIO() {
+	if t == nil {
+		return
+	}
+	if t.directPawn != nil {
+		t.directPawn.close()
+		t.directPawn = nil
+	}
+	t.directPawnTried = false
+	t.lastPawnCheck = time.Time{}
 }
 
 func (t *tempCollector) sample(now time.Time, gpu GPUMetrics, pdhData pdhSample) TempMetrics {
@@ -89,10 +110,57 @@ func (t *tempCollector) sample(now time.Time, gpu GPUMetrics, pdhData pdhSample)
 		out.NVMeName = t.nvmeName
 	}
 
-	// 3. HWiNFO64 Shared Memory bridge (zero-driver read-only if user runs HWiNFO64 with Shared Memory enabled).
+	// 3. PawnIO Local Sensor Service shared memory (works without admin once installed).
+	if shm := readPawnIOSharedMemory(now); shm.Fresh {
+		out.PawnIODetected = true
+		out.PawnIOActive = true
+		if shm.HasTemp {
+			out.CPUTempC = shm.CPUTempC
+			out.HasCPUTemp = true
+			out.CPUTempSource = "PawnIO"
+		}
+		if shm.HasPower {
+			out.CPUPowerW = shm.CPUPowerW
+			out.HasCPUPower = true
+		}
+	} else {
+		// Re-check PawnIO installation status periodically (every 5s) so UI updates right after install.
+		if t.lastPawnCheck.IsZero() || now.Sub(t.lastPawnCheck) >= 5*time.Second {
+			t.lastPawnCheck = now
+			t.pawnIODetected = isPawnIOInstalled()
+		}
+		out.PawnIODetected = t.pawnIODetected
+
+		// Direct PawnIO fallback if monitor.exe itself is running elevated.
+		if t.pawnIODetected {
+			if t.directPawn == nil && !t.directPawnTried {
+				t.directPawnTried = true
+				if r, err := newPawnIOReader(); err == nil {
+					t.directPawn = r
+				}
+			}
+			if t.directPawn != nil {
+				tempC, hasTemp, powerW, hasPower := t.directPawn.sample(now)
+				if hasTemp || hasPower {
+					out.PawnIOActive = true
+				}
+				if hasTemp {
+					out.CPUTempC = tempC
+					out.HasCPUTemp = true
+					out.CPUTempSource = "PawnIO"
+				}
+				if hasPower {
+					out.CPUPowerW = powerW
+					out.HasCPUPower = true
+				}
+			}
+		}
+	}
+
+	// 4. HWiNFO64 Shared Memory bridge (if user runs HWiNFO64 with Shared Memory enabled).
 	if hw := readHWiNFOSharedMemory(); hw.active {
 		out.HWiNFOActive = true
-		if hw.hasCPUTemp {
+		if !out.HasCPUTemp && hw.hasCPUTemp {
 			out.CPUTempC = hw.cpuTempC
 			out.HasCPUTemp = true
 			out.CPUTempSource = "HWiNFO64"
@@ -101,7 +169,7 @@ func (t *tempCollector) sample(now time.Time, gpu GPUMetrics, pdhData pdhSample)
 			out.CPUFanRPM = hw.cpuFanRPM
 			out.HasCPUFan = true
 		}
-		if hw.hasCPUPower {
+		if !out.HasCPUPower && hw.hasCPUPower {
 			out.CPUPowerW = hw.cpuPowerW
 			out.HasCPUPower = true
 		}
@@ -112,19 +180,12 @@ func (t *tempCollector) sample(now time.Time, gpu GPUMetrics, pdhData pdhSample)
 		}
 	}
 
-	// 4. Windows ACPI Thermal Zone fallback for CPU/board temp (if HWiNFO64 not running).
+	// 5. Windows ACPI Thermal Zone fallback for CPU/board temp.
 	if !out.HasCPUTemp && pdhData.hasACPITemp {
 		out.CPUTempC = pdhData.acpiTempC
 		out.HasCPUTemp = true
 		out.CPUTempSource = "ACPI"
 	}
-
-	// 5. Check once whether the lightweight signed PawnIO driver is already installed on the system.
-	if !t.pawnIOChecked {
-		t.pawnIOChecked = true
-		t.pawnIODetected = detectPawnIODriver()
-	}
-	out.PawnIODetected = t.pawnIODetected
 
 	return out
 }

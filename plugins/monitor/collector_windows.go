@@ -56,6 +56,13 @@ func (c *Collector) Close() {
 	if c.gpu != nil {
 		c.gpu.close()
 	}
+	c.temp.close()
+}
+
+func (c *Collector) ResetPawnIO() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.temp.resetPawnIO()
 }
 
 func (c *Collector) Sample(cfg Config, includeProcesses bool) (Snapshot, *MetricHistories) {

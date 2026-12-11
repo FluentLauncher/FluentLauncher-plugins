@@ -124,6 +124,14 @@ func (v *viewManager) handleEvent(ctx context.Context, event pluginsdk.ViewEvent
 			v.mu.Unlock()
 			_ = exec.Command("perfmon.exe", "/res").Start()
 			return pluginsdk.ViewEventResult{}, nil
+		case "install-driver":
+			v.mu.Unlock()
+			v.handler.startInstallPawnIO()
+			return v.renderSession(event.SessionID), nil
+		case "uninstall-driver":
+			v.mu.Unlock()
+			v.handler.startUninstallPawnIO()
+			return v.renderSession(event.SessionID), nil
 		case "refresh":
 			v.mu.Unlock()
 			cfg := v.handler.getConfig()
@@ -305,17 +313,20 @@ func buildOverviewBlocks(cfg Config, snap Snapshot) []pluginsdk.ViewBlock {
 	blocks = append(blocks, pluginsdk.ViewBlock{Kind: "section", Title: "网络流量", Text: netDetail, Selectable: true})
 
 	if snap.Power.HasBattery {
-		state := "使用电池"
-		if snap.Power.Charging {
-			state = "正在充电"
-		} else if snap.Power.ACOnline {
-			state = "已接通电源"
-		}
-		pText := fmt.Sprintf("电量 %d%%（%s）", snap.Power.Percent, state)
+		pText := fmt.Sprintf("电量 %s", batteryStatusLabel(snap.Power))
 		if snap.Power.RemainingSec > 0 {
 			pText += fmt.Sprintf(" · 预估剩余 %s", FormatUptime(time.Duration(snap.Power.RemainingSec)*time.Second))
 		}
-		blocks = append(blocks, pluginsdk.ViewBlock{Kind: "section", Title: "电池与电源", Text: pText})
+		blocks = append(blocks, pluginsdk.ViewBlock{Kind: "section", Title: "电池", Text: pText})
+	}
+	if !snap.Temp.PawnIOActive && !snap.Temp.HasCPUTemp {
+		blocks = append(blocks, pluginsdk.ViewBlock{
+			Kind:  "buttons",
+			Title: "启用 CPU 温度与功耗监测",
+			Buttons: []pluginsdk.ViewButton{
+				{ID: "install-driver", Title: "一键安装 CPU 温度驱动 (PawnIO)"},
+			},
+		})
 	}
 	return blocks
 }
@@ -398,7 +409,14 @@ func buildSensorBlocks(snap Snapshot) []pluginsdk.ViewBlock {
 	if snap.Temp.HasCPUTemp {
 		lines = append(lines, fmt.Sprintf("CPU 温度：%.1f°C（来源：%s）", snap.Temp.CPUTempC, snap.Temp.CPUTempSource))
 	} else {
-		lines = append(lines, "CPU 温度：未检测到免驱传感器或 HWiNFO64 共享内存")
+		lines = append(lines, "CPU 温度：尚未启用（点击下方按钮一键安装 PawnIO 驱动即可直读）")
+	}
+	if snap.Temp.HasCPUPower {
+		src := "PawnIO"
+		if snap.Temp.HWiNFOActive && !snap.Temp.PawnIOActive {
+			src = "HWiNFO64"
+		}
+		lines = append(lines, fmt.Sprintf("CPU 封装功耗：%.1f W（%s）", snap.Temp.CPUPowerW, src))
 	}
 	if snap.Temp.HasNVMeTemp {
 		lines = append(lines, fmt.Sprintf("固态硬盘温度：%.0f°C（%s）", snap.Temp.NVMeTempC, snap.Temp.NVMeName))
@@ -406,26 +424,40 @@ func buildSensorBlocks(snap Snapshot) []pluginsdk.ViewBlock {
 	if snap.Temp.HasCPUFan {
 		lines = append(lines, fmt.Sprintf("CPU 风扇：%.0f RPM（HWiNFO64）", snap.Temp.CPUFanRPM))
 	}
-	if snap.Temp.HasCPUPower {
-		lines = append(lines, fmt.Sprintf("CPU 封装功耗：%.1f W（HWiNFO64）", snap.Temp.CPUPowerW))
+
+	pawnStatus := "PawnIO 驱动与采集服务：未安装"
+	var driverButtons []pluginsdk.ViewButton
+	if snap.Temp.PawnIOActive {
+		pawnStatus = "PawnIO 驱动与采集服务：运行中（已支持免 UAC 读取 CPU 温度与功耗）"
+		driverButtons = []pluginsdk.ViewButton{
+			{ID: "uninstall-driver", Title: "卸载 CPU 温度驱动与服务"},
+			{ID: "install-driver", Title: "重新安装 / 修复驱动"},
+		}
+	} else if snap.Temp.PawnIODetected {
+		pawnStatus = "PawnIO 驱动：已安装，但只读采集服务尚未启动"
+		driverButtons = []pluginsdk.ViewButton{
+			{ID: "install-driver", Title: "一键启动 CPU 温度采集服务"},
+			{ID: "uninstall-driver", Title: "卸载驱动与服务"},
+		}
+	} else {
+		driverButtons = []pluginsdk.ViewButton{
+			{ID: "install-driver", Title: "一键安装 CPU 温度驱动 (PawnIO)"},
+		}
 	}
 
 	bridgeStatus := "HWiNFO64 共享内存：未运行"
 	if snap.Temp.HWiNFOActive {
 		bridgeStatus = "HWiNFO64 共享内存：已连接"
 	}
-	pawnStatus := "PawnIO 轻量签名驱动：未安装"
-	if snap.Temp.PawnIODetected {
-		pawnStatus = "PawnIO 轻量签名驱动：已检测到（\\.\u005cPawnIO）"
-	}
 
 	return []pluginsdk.ViewBlock{
 		{Kind: "section", Title: "实时温度与功耗传感器", Text: strings.Join(lines, "\n"), Selectable: true},
+		{Kind: "buttons", Title: "CPU 温度驱动管理", Buttons: driverButtons},
 		{
 			Kind:  "callout",
 			Tone:  "info",
-			Title: "传感器来源说明（零内核驱动默认策略）",
-			Text:  bridgeStatus + "\n" + pawnStatus + "\n\nGPU（NVIDIA NVML）、NVMe 硬盘与 Windows ACPI 热区均无需管理员权限直接读取。若台式机主板未开放 ACPI CPU 温度，可开启 HWiNFO64 的「共享内存支持」，插件会自动无缝接管 CPU 温度、封装功耗与风扇转速。",
+			Title: "驱动与传感器说明",
+			Text:  pawnStatus + "\n" + bridgeStatus + "\n\n插件内嵌官方签名版 PawnIO（兼容 Windows 11 内存完整性 HVCI）与 Intel/AMD 签名模块。点击一键安装仅弹一次 UAC，安装后自动注册轻量本地只读采集服务，后续开机免 UAC 直接读取 CPU 封装温度与功耗；随时可一键完整卸载。",
 		},
 	}
 }

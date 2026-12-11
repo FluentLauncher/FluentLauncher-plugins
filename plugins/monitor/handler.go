@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/FluentLauncher/FluentLauncher-plugins/sdk"
@@ -22,6 +23,7 @@ type monitorHandler struct {
 	desktop     *desktopUI
 	views       *viewManager
 	lastAlerts  map[string]time.Time
+	driverBusy  atomic.Bool
 }
 
 func newMonitorHandler() *monitorHandler {
@@ -36,7 +38,9 @@ func newMonitorHandler() *monitorHandler {
 		onOpenDashboard: func() {
 			_ = exec.Command("taskmgr.exe").Start()
 		},
-		onSampleTick: h.onSampleTick,
+		onSampleTick:      h.onSampleTick,
+		onInstallDriver:   h.startInstallPawnIO,
+		onUninstallDriver: h.startUninstallPawnIO,
 	})
 	return h
 }
@@ -206,6 +210,79 @@ func (h *monitorHandler) CloseView(ctx context.Context, req pluginsdk.ViewCloseR
 	return nil
 }
 
+func (h *monitorHandler) notifyHost(kind, title, msg, replaceID string) {
+	host := h.getHost()
+	if host == nil || !host.Supports("ui.notify", 1) {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = pluginsdk.Notify(ctx, host, pluginsdk.Notice{
+			Kind:      kind,
+			Title:     title,
+			Message:   msg,
+			ReplaceID: replaceID,
+		})
+	}()
+}
+
+func (h *monitorHandler) startInstallPawnIO() {
+	if !h.driverBusy.CompareAndSwap(false, true) {
+		h.notifyHost("info", "正在执行 CPU 温度驱动操作，请稍候", "", "monitor-driver")
+		return
+	}
+	go func() {
+		defer h.driverBusy.Store(false)
+		err := launchElevatedSelf("--install-pawnio")
+		if err != nil {
+			if err == errUACCancelled {
+				h.notifyHost("info", "已取消安装 CPU 温度驱动", "", "monitor-driver")
+				return
+			}
+			h.notifyHost("error", "安装 CPU 温度驱动失败", err.Error(), "monitor-driver")
+			return
+		}
+		h.collector.ResetPawnIO()
+		// Wait briefly for the newly started sensor service to publish its first reading.
+		time.Sleep(1200 * time.Millisecond)
+		cfg := h.getConfig()
+		snap, _ := h.collector.Sample(cfg, h.views.hasSessions())
+		h.views.pushUpdates(snap)
+		h.desktop.ApplyConfig(cfg)
+		msg := "已注册本地只读采集服务，后续开机免 UAC 自动生效"
+		if snap.Temp.HasCPUTemp {
+			msg = fmt.Sprintf("当前 CPU 温度 %.0f°C（PawnIO）", snap.Temp.CPUTempC)
+		}
+		h.notifyHost("success", "CPU 温度驱动已就绪", msg, "monitor-driver")
+	}()
+}
+
+func (h *monitorHandler) startUninstallPawnIO() {
+	if !h.driverBusy.CompareAndSwap(false, true) {
+		h.notifyHost("info", "正在执行 CPU 温度驱动操作，请稍候", "", "monitor-driver")
+		return
+	}
+	go func() {
+		defer h.driverBusy.Store(false)
+		err := launchElevatedSelf("--uninstall-pawnio")
+		if err != nil {
+			if err == errUACCancelled {
+				h.notifyHost("info", "已取消卸载 CPU 温度驱动", "", "monitor-driver")
+				return
+			}
+			h.notifyHost("error", "卸载 CPU 温度驱动失败", err.Error(), "monitor-driver")
+			return
+		}
+		h.collector.ResetPawnIO()
+		cfg := h.getConfig()
+		snap, _ := h.collector.Sample(cfg, h.views.hasSessions())
+		h.views.pushUpdates(snap)
+		h.desktop.ApplyConfig(cfg)
+		h.notifyHost("success", "已卸载 CPU 温度驱动与采集服务", "", "monitor-driver")
+	}()
+}
+
 func (h *monitorHandler) onSampleTick(snap Snapshot) {
 	h.views.pushUpdates(snap)
 	h.checkAlerts(snap)
@@ -326,6 +403,17 @@ func (h *monitorHandler) Query(ctx context.Context, q pluginsdk.Query) ([]plugin
 		},
 	}
 
+	if !snap.Temp.PawnIOActive {
+		results = append(results, pluginsdk.Result{
+			ID:       "install-driver",
+			Title:    "一键安装 CPU 温度驱动 (PawnIO)",
+			Subtitle: "内嵌官方 WHQL 签名驱动，确认 UAC 后自动开启 CPU 封装温度与功耗监测",
+			Actions: []pluginsdk.Action{
+				{ID: "install-driver", Title: "安装 CPU 温度驱动", Kind: pluginsdk.KindInvoke},
+			},
+		})
+	}
+
 	// Filter lightly when user enters sub-query text after keyword.
 	filter := strings.ToLower(strings.TrimSpace(q.Text))
 	if filter != "" {
@@ -357,6 +445,10 @@ func (h *monitorHandler) Execute(ctx context.Context, req pluginsdk.ExecuteReque
 		h.cycleFloatStyle()
 	case "open-taskmgr":
 		return exec.Command("taskmgr.exe").Start()
+	case "install-driver":
+		h.startInstallPawnIO()
+	case "uninstall-driver":
+		h.startUninstallPawnIO()
 	default:
 		return fmt.Errorf("unknown action %q", req.ActionID)
 	}
@@ -388,6 +480,8 @@ func (h *monitorHandler) ExecuteCommand(ctx context.Context, req pluginsdk.Execu
 			return pluginsdk.OpenHostView(ctx, host, viewIDDashboard, nil, true)
 		}
 		return exec.Command("taskmgr.exe").Start()
+	case "install-cpu-driver":
+		h.startInstallPawnIO()
 	default:
 		return fmt.Errorf("unknown command %q", req.CommandID)
 	}

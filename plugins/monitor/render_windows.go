@@ -24,10 +24,36 @@ func loadColor(pct, threshold float64, t pluginsdk.Theme, base uint32) uint32 {
 	if pct >= threshold {
 		return t.Danger
 	}
-	if pct >= threshold*0.8 {
+	warnAt := min(threshold*0.75, 65.0)
+	if pct >= warnAt {
 		return colorWarnAmber
 	}
 	return base
+}
+
+// batteryColor uses inverse traffic-light thresholds:
+// > 45% green, 21%-45% amber/yellow, <= 20% red.
+func batteryColor(pct int, t pluginsdk.Theme) uint32 {
+	if pct <= 20 {
+		return t.Danger
+	}
+	if pct <= 45 {
+		return colorWarnAmber
+	}
+	return colorGoodGreen
+}
+
+func batteryStatusLabel(p PowerMetrics) string {
+	switch {
+	case p.Charging:
+		return fmt.Sprintf("%d%% · 充电中", p.Percent)
+	case p.ACOnline && p.Percent >= 99:
+		return fmt.Sprintf("%d%% · 已充满", p.Percent)
+	case p.ACOnline:
+		return fmt.Sprintf("%d%% · 已接通", p.Percent)
+	default:
+		return fmt.Sprintf("%d%%", p.Percent)
+	}
 }
 
 func tempColor(tempC, threshold float64, t pluginsdk.Theme) uint32 {
@@ -109,7 +135,7 @@ func measureFloatSize(cfg Config, snap Snapshot, scale float64) floatSize {
 			netRows = 1
 		}
 		tempRow := 0
-		if cfg.ShowTemp && (snap.Temp.HasCPUTemp || snap.Temp.HasNVMeTemp || snap.Temp.HasCPUFan) {
+		if cfg.ShowTemp && (snap.Temp.HasCPUTemp || snap.Temp.HasNVMeTemp || snap.Temp.HasCPUFan || snap.Temp.HasCPUPower) {
 			tempRow = 1
 		}
 		if rows == 0 && netRows == 0 {
@@ -164,11 +190,11 @@ func compactSegments(cfg Config, snap Snapshot) []compactSeg {
 		})
 	}
 	if cfg.ShowBattery && snap.Power.HasBattery {
-		prefix := "BAT"
+		prefix := "电池"
 		if snap.Power.Charging {
 			prefix = "⚡"
 		}
-		out = append(out, compactSeg{label: prefix, value: fmt.Sprintf("%d%%", snap.Power.Percent)})
+		out = append(out, compactSeg{label: prefix, value: fmt.Sprintf("%d%%", snap.Power.Percent), color: batteryColor(snap.Power.Percent, defaultPluginTheme())})
 	}
 	if len(out) == 0 {
 		out = append(out, compactSeg{label: "CPU", value: fmt.Sprintf("%.0f%%", snap.CPU.UsagePercent)})
@@ -302,21 +328,15 @@ func renderCardBody(cv *bgraCanvas, surf *layeredSurface, cfg Config, t pluginsd
 			label: "磁盘",
 			right: right,
 			pct:   snap.Disk.ActivePct,
-			color: colorDiskPurple,
+			color: loadColor(snap.Disk.ActivePct, 85, t, colorDiskPurple),
 		})
 	}
 	if cfg.ShowBattery && snap.Power.HasBattery {
-		status := "电池"
-		if snap.Power.Charging {
-			status = "充电中"
-		} else if snap.Power.ACOnline {
-			status = "已接通"
-		}
 		rows = append(rows, barRow{
-			label: "电源",
-			right: fmt.Sprintf("%d%% · %s", snap.Power.Percent, status),
+			label: "电池",
+			right: batteryStatusLabel(snap.Power),
 			pct:   float64(snap.Power.Percent),
-			color: colorGoodGreen,
+			color: batteryColor(snap.Power.Percent, t),
 		})
 	}
 
@@ -375,11 +395,14 @@ func renderCardBody(cv *bgraCanvas, surf *layeredSurface, cfg Config, t pluginsd
 		y += dip(36, scale)
 	}
 
-	// Optional compact extra sensor line (NVMe / CPU fan).
-	if cfg.ShowTemp && (snap.Temp.HasCPUTemp || snap.Temp.HasNVMeTemp || snap.Temp.HasCPUFan) {
+	// Optional compact extra sensor line (CPU / NVMe / Fan / CPU Power).
+	if cfg.ShowTemp && (snap.Temp.HasCPUTemp || snap.Temp.HasNVMeTemp || snap.Temp.HasCPUFan || snap.Temp.HasCPUPower) {
 		var extras []string
 		if snap.Temp.HasCPUTemp {
 			extras = append(extras, fmt.Sprintf("CPU %.0f°C", snap.Temp.CPUTempC))
+		}
+		if snap.Temp.HasCPUPower && snap.Temp.CPUPowerW >= 1 {
+			extras = append(extras, fmt.Sprintf("%.0fW", snap.Temp.CPUPowerW))
 		}
 		if snap.Temp.HasNVMeTemp {
 			extras = append(extras, fmt.Sprintf("SSD %.0f°C", snap.Temp.NVMeTempC))
@@ -461,11 +484,11 @@ func renderGraphBody(cv *bgraCanvas, surf *layeredSurface, cfg Config, t plugins
 		y += dip(26, scale)
 	}
 	if cfg.ShowDisk {
-		cv.drawProgressBar(padX, y+dip(16, scale), innerW, barH, snap.Disk.ActivePct, trackRGB, trackAlpha, colorDiskPurple)
+		cv.drawProgressBar(padX, y+dip(16, scale), innerW, barH, snap.Disk.ActivePct, trackRGB, trackAlpha, loadColor(snap.Disk.ActivePct, 85, t, colorDiskPurple))
 		y += dip(26, scale)
 	}
 	if cfg.ShowBattery && snap.Power.HasBattery {
-		cv.drawProgressBar(padX, y+dip(16, scale), innerW, barH, float64(snap.Power.Percent), trackRGB, trackAlpha, colorGoodGreen)
+		cv.drawProgressBar(padX, y+dip(16, scale), innerW, barH, float64(snap.Power.Percent), trackRGB, trackAlpha, batteryColor(snap.Power.Percent, t))
 	}
 
 	tp := surf.beginText()
@@ -495,8 +518,8 @@ func renderGraphBody(cv *bgraCanvas, surf *layeredSurface, cfg Config, t plugins
 		y += dip(26, scale)
 	}
 	if cfg.ShowBattery && snap.Power.HasBattery {
-		tp.draw("电源", float32(padX), float32(y), float32(dip(44, scale)), float32(dip(15, scale)), dip(11, scale), true, t.Text, 245, stringAlignNear)
-		tp.draw(fmt.Sprintf("%d%%", snap.Power.Percent), float32(padX+dip(44, scale)), float32(y), float32(innerW-dip(44, scale)), float32(dip(15, scale)), dip(10, scale), false, t.TextMuted, 235, stringAlignFar)
+		tp.draw("电池", float32(padX), float32(y), float32(dip(44, scale)), float32(dip(15, scale)), dip(11, scale), true, t.Text, 245, stringAlignNear)
+		tp.draw(batteryStatusLabel(snap.Power), float32(padX+dip(44, scale)), float32(y), float32(innerW-dip(44, scale)), float32(dip(15, scale)), dip(10, scale), false, t.TextMuted, 235, stringAlignFar)
 	}
 }
 

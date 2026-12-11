@@ -110,6 +110,7 @@ type TempMetrics struct {
 	HasCPUPower    bool
 	HWiNFOActive   bool
 	PawnIODetected bool
+	PawnIOActive   bool
 }
 
 type ProcessEntry struct {

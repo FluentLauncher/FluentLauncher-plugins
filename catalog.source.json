@@ -139,9 +139,9 @@
     "author": "FluentLauncher",
     "homepage": "https://github.com/FluentLauncher/FluentLauncher-plugins",
     "description": {
-      "zh-Hans": "零内核驱动原生 Windows 11 桌面与任务栏系统监控插件：实时采集 CPU 占用与频率、物理/提交内存、多 GPU 占用/显存（免驱读取 N 卡温度功耗风扇）、实时上下行网速与今日累计流量、磁盘读写/空间、电池电量，以及可选 HWiNFO64 共享内存 CPU 温度桥接。悬浮窗跟随启动器亚克力主题并支持现代卡片、极简胶囊、60 秒折线仪表三种风格切换，支持锁定、鼠标穿透、全屏自动隐藏、任务栏内嵌及原生详细监控面板。",
-      "en": "Zero-driver native Windows 11 desktop and taskbar monitor plugin: tracks CPU load & clock, RAM/commit, multi-GPU usage/VRAM (with driverless NVIDIA temp/power/fan), live & daily cumulative network traffic, disk I/O & space, battery status, plus optional HWiNFO64 shared-memory CPU sensor bridge. Features theme-synced translucent floating widget (card, compact pill, and 60s sparkline modes), click-through lock, fullscreen auto-hide, Win11 taskbar embedding, and native dashboard view.",
-      "zh-Hant": "零核心驅動原生 Windows 11 桌面與工作列系統監控外掛：即時監測 CPU、記憶體、多 GPU（免驅讀取 N 卡溫度功耗）、即時與今日累計流量、磁碟讀寫與電池，並支援 HWiNFO64 共享記憶體感測器橋接。懸浮窗跟隨主題材質並可切換卡片/膠囊/折線圖三種風格，支援滑鼠穿透、全螢幕自動隱藏、工作列內嵌與原生詳細面板。"
+      "zh-Hans": "原生 Windows 11 桌面与任务栏系统监控插件：实时采集 CPU 占用与频率（内嵌官方 WHQL 签名 PawnIO 驱动，支持一键安装开启 CPU 封装温度与功耗监测）、物理/提交内存、多 GPU 占用/显存（免驱读取 N 卡温度功耗风扇）、实时上下行网速与今日累计流量、磁盘读写/空间与电池状态；所有进度条随负载与电量三色渐变。悬浮窗跟随启动器亚克力主题并支持现代卡片、极简胶囊、60 秒折线仪表三种风格切换，支持锁定、鼠标穿透、全屏自动隐藏、任务栏内嵌及原生详细监控面板。",
+      "en": "Native Windows 11 desktop and taskbar monitor plugin: tracks CPU load, clock, and package temp/power (with bundled official WHQL-signed PawnIO one-click installer), RAM/commit, multi-GPU usage/VRAM (driverless NVIDIA temp/power/fan), live & daily cumulative traffic, disk I/O & space, and battery status with 3-tier traffic-light bars. Features theme-synced translucent floating overlay (card, compact pill, and 60s sparkline modes), click-through lock, fullscreen auto-hide, Win11 taskbar embedding, and native dashboard view.",
+      "zh-Hant": "原生 Windows 11 桌面與工作列系統監控外掛：即時監測 CPU（內嵌官方簽名 PawnIO 驅動支援一鍵安裝讀取封裝溫度與功耗）、記憶體、多 GPU、即時與今日累計流量、磁碟讀寫與電池，進度條隨負載與電量三色變化。懸浮窗跟隨主題材質並可切換卡片/膠囊/折線圖三種風格，支援滑鼠穿透、全螢幕自動隱藏、工作列內嵌與原生詳細面板。"
     },
     "usage": {
       "zh-Hans": "启用后随启动器自动常驻，或输入 mon / 监控 打开实时概览与详细面板；右键悬浮窗或任务栏监控可切换风格、锁定位置、开启鼠标穿透或内嵌任务栏。",

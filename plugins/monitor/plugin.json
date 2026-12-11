@@ -1,7 +1,7 @@
 {
   "id": "official.monitor",
   "name": "桌面监控",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "protocolVersion": 1,
   "executable": "monitor.exe",
   "backgroundStartup": true,
@@ -16,7 +16,7 @@
     "内存"
   ],
   "permissions": [],
-  "description": "轻量原生 Windows 11 桌面与任务栏系统监控：实时监测 CPU、内存、多 GPU（含 N/A 卡温度与功耗）、实时与今日累计流量、磁盘读写、电池功率与硬件传感器；支持透明亚克力悬浮窗（卡片/极简胶囊/折线图切换）、任务栏内嵌与原生详细面板。",
+  "description": "轻量原生 Windows 11 桌面与任务栏系统监控：实时监测 CPU（内嵌官方 PawnIO 驱动一键安装读取封装温度与功耗）、内存、多 GPU、实时与今日累计流量、磁盘读写与电池；进度条随负载与电量三色渐变，支持透明亚克力悬浮窗（卡片/极简胶囊/折线图切换）、任务栏内嵌与原生详细面板。",
   "icon": "assets/icon.png",
   "author": "FluentLauncher",
   "homepage": "https://github.com/FluentLauncher/FluentLauncher-plugins",
@@ -70,6 +70,14 @@
       "id": "open-dashboard",
       "title": "打开系统监控详细面板",
       "description": "在启动器原生独立窗口中查看全指标、Top 进程排行与硬件传感器",
+      "scope": "global",
+      "defaultShortcuts": [],
+      "activation": "invoke"
+    },
+    {
+      "id": "install-cpu-driver",
+      "title": "一键安装 CPU 温度驱动 (PawnIO)",
+      "description": "弹出 UAC 确认后静默安装内嵌官方签名 PawnIO 驱动与本地只读采集服务，启用 CPU 封装温度与功耗",
       "scope": "global",
       "defaultShortcuts": [],
       "activation": "invoke"

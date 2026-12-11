@@ -24,15 +24,19 @@ const (
 	menuCmdToggleFloat   = 1005
 	menuCmdToggleTaskbar = 1006
 	menuCmdToggleLock    = 1007
-	menuCmdToggleClick   = 1008
-	menuCmdToggleFS      = 1009
-	menuCmdHideAll       = 1010
+	menuCmdToggleClick     = 1008
+	menuCmdToggleFS        = 1009
+	menuCmdHideAll         = 1010
+	menuCmdInstallDriver   = 1011
+	menuCmdUninstallDriver = 1012
 )
 
 type desktopCallbacks struct {
-	onSettingToggle func(key string, value any)
-	onOpenDashboard func()
-	onSampleTick    func(snap Snapshot)
+	onSettingToggle   func(key string, value any)
+	onOpenDashboard   func()
+	onSampleTick      func(snap Snapshot)
+	onInstallDriver   func()
+	onUninstallDriver func()
 }
 
 type desktopUI struct {
@@ -431,6 +435,13 @@ func (d *desktopUI) showContextMenu(hwnd uintptr) {
 	appendItem(menuCmdToggleClick, "悬浮窗鼠标穿透", d.cfg.ClickThrough)
 	appendItem(menuCmdToggleFS, "全屏应用时自动隐藏", d.cfg.HideOnFullscreen)
 	appendSep()
+	snap, _, _, _ := d.collector.Latest(d.cfg, false)
+	if !snap.Temp.PawnIOActive {
+		appendItem(menuCmdInstallDriver, "一键安装 CPU 温度驱动 (PawnIO)...", false)
+	} else {
+		appendItem(menuCmdUninstallDriver, "卸载 CPU 温度驱动 (PawnIO)...", false)
+	}
+	appendSep()
 	appendItem(menuCmdHideAll, "隐藏全部监控", false)
 
 	var pt winPoint
@@ -483,6 +494,14 @@ func (d *desktopUI) showContextMenu(hwnd uintptr) {
 		d.cfg.HideOnFullscreen = !d.cfg.HideOnFullscreen
 		d.syncWindows(false)
 		notifySetting("hideOnFullscreen", d.cfg.HideOnFullscreen)
+	case menuCmdInstallDriver:
+		if d.cb.onInstallDriver != nil {
+			go d.cb.onInstallDriver()
+		}
+	case menuCmdUninstallDriver:
+		if d.cb.onUninstallDriver != nil {
+			go d.cb.onUninstallDriver()
+		}
 	case menuCmdHideAll:
 		d.cfg.ShowFloat = false
 		d.cfg.ShowTaskbar = false

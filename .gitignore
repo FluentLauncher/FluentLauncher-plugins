@@ -1,4 +1,5 @@
 /build/
 *.exe
+!plugins/monitor/pawnio_assets/PawnIO_setup.exe
 *.key
 *.log

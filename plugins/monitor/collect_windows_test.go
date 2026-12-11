@@ -95,3 +95,47 @@ func TestHandlerQueryAndViews(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestEmbeddedPawnIOAssetsAndShmCodec(t *testing.T) {
+	if err := verifyEmbeddedPawnIOSetup(); err != nil {
+		t.Fatalf("embedded PawnIO_setup.exe verification failed: %v", err)
+	}
+	if len(embeddedIntelMSR) < 1000 || len(embeddedAMDFamily17) < 1000 {
+		t.Fatalf("unexpected embedded module sizes: intel=%d amd=%d", len(embeddedIntelMSR), len(embeddedAMDFamily17))
+	}
+
+	buf := make([]byte, sensorShmSize)
+	now := time.Now()
+	encodeSensorShm(buf, now, 62.5, true, 48.2, true, cpuVendorIntel)
+	got := decodeSensorShm(buf, now.Add(500*time.Millisecond))
+	if !got.Fresh || !got.HasTemp || got.CPUTempC != 62.5 || !got.HasPower || got.CPUPowerW != 48.2 || got.IsAMD {
+		t.Fatalf("unexpected decoded shm: %+v", got)
+	}
+	stale := decodeSensorShm(buf, now.Add(15*time.Second))
+	if stale.Fresh {
+		t.Fatal("expected stale shm sample to be rejected")
+	}
+}
+
+func TestProgressAndBatteryTrafficLightColors(t *testing.T) {
+	th := defaultPluginTheme()
+	if got := batteryColor(80, th); got != colorGoodGreen {
+		t.Fatalf("battery 80%% = %#x, want green", got)
+	}
+	if got := batteryColor(35, th); got != colorWarnAmber {
+		t.Fatalf("battery 35%% = %#x, want amber", got)
+	}
+	if got := batteryColor(15, th); got != th.Danger {
+		t.Fatalf("battery 15%% = %#x, want danger", got)
+	}
+	if got := loadColor(40, 90, th, colorGoodGreen); got != colorGoodGreen {
+		t.Fatalf("load 40%% = %#x, want base", got)
+	}
+	if got := loadColor(70, 90, th, colorGoodGreen); got != colorWarnAmber {
+		t.Fatalf("load 70%% = %#x, want amber", got)
+	}
+	if got := loadColor(92, 90, th, colorGoodGreen); got != th.Danger {
+		t.Fatalf("load 92%% = %#x, want danger", got)
+	}
+}
+

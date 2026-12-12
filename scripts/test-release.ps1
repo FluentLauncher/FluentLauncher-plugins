@@ -23,11 +23,53 @@ Assert-Equal (Get-PluginReleasePlan -Action push -Tags $tags -HeadTags v1.10.0 @
 Assert-Equal (Get-PluginReleasePlan -Action push -Tags $tags -HeadTags v1.10.0 -PublishedTags v1.10.0).skip $true
 Assert-Throws { Get-PluginReleasePlan -Action tag -Tag v1.9.9 -PublishedTags $tags } 'newer tag'
 Assert-Throws { Get-PluginReleasePlan -Action tag -Tag 'v1.2.3-nightly.1' } 'stable vX.Y.Z'
+
+# Docs-only push with unchanged manifest and no plugin/SDK diff builds artifacts only.
 $unchanged = @{ PluginVersions = @{ 'official.echo' = '1.0.0' }; ReleasedVersions = @{ 'official.echo' = '1.0.0' } }
-Assert-Equal (Get-PluginReleasePlan -Action push -Tags $tags @unchanged).publish $false
-Assert-Equal (Get-PluginReleasePlan -Action push -Tags $tags @unchanged).skip $false
-Assert-Equal (Get-PluginReleasePlan -Action push -Tags $tags @unchanged).tag 'local'
+Assert-Equal (Get-PluginReleasePlan -Action push -Tags $tags @unchanged -ChangedFiles @('README.md')).publish $false
+Assert-Equal (Get-PluginReleasePlan -Action push -Tags $tags @unchanged -ChangedFiles @('README.md')).skip $false
+Assert-Equal (Get-PluginReleasePlan -Action push -Tags $tags @unchanged -ChangedFiles @('README.md')).tag 'local'
 Assert-Equal (Get-PluginReleasePlan -Action release -Tags $tags @unchanged).publish $true
+
+# Code change under a single plugin auto-bumps ONLY that plugin's patch version.
+$twoPlugins = @{
+    PluginVersions   = @{ 'official.echo' = '1.0.0'; 'official.english' = '1.4.0' }
+    ReleasedVersions = @{ 'official.echo' = '1.0.0'; 'official.english' = '1.4.0' }
+}
+$singleChange = Get-PluginReleasePlan -Action push -Tags $tags @twoPlugins -ChangedFiles @('plugins/english/views.go')
+Assert-Equal $singleChange.publish $true
+Assert-Equal $singleChange.tag 'v1.10.1'
+Assert-Equal $singleChange.pluginVersions['official.english'] '1.4.1'
+Assert-Equal $singleChange.pluginVersions['official.echo'] '1.0.0'
+
+# Consecutive push without touching plugin.json bumps from the published catalog patch version (1.4.1 -> 1.4.2),
+# while untouched plugins keep their previously published patch version (never regressing).
+$consecutive = Get-PluginReleasePlan -Action push -Tags $tags `
+    -PluginVersions @{ 'official.echo' = '1.0.0'; 'official.english' = '1.4.0' } `
+    -ReleasedVersions @{ 'official.echo' = '1.0.2'; 'official.english' = '1.4.1' } `
+    -ChangedFiles @('plugins/english/handler.go')
+Assert-Equal $consecutive.publish $true
+Assert-Equal $consecutive.pluginVersions['official.english'] '1.4.2'
+Assert-Equal $consecutive.pluginVersions['official.echo'] '1.0.2'
+
+# SDK or go.mod change auto-bumps patch versions of all plugins.
+$sdkChange = Get-PluginReleasePlan -Action push -Tags $tags `
+    -PluginVersions @{ 'official.echo' = '1.0.0'; 'official.english' = '1.4.0' } `
+    -ReleasedVersions @{ 'official.echo' = '1.0.2'; 'official.english' = '1.4.1' } `
+    -ChangedFiles @('sdk/pluginsdk.go')
+Assert-Equal $sdkChange.publish $true
+Assert-Equal $sdkChange.pluginVersions['official.english'] '1.4.2'
+Assert-Equal $sdkChange.pluginVersions['official.echo'] '1.0.3'
+
+# Manual minor/major bump in plugin.json always takes precedence over CI auto-patch.
+$manualMinor = Get-PluginReleasePlan -Action push -Tags $tags `
+    -PluginVersions @{ 'official.echo' = '1.0.0'; 'official.english' = '1.5.0' } `
+    -ReleasedVersions @{ 'official.echo' = '1.0.2'; 'official.english' = '1.4.2' } `
+    -ChangedFiles @('plugins/english/plugin.json', 'plugins/english/views.go')
+Assert-Equal $manualMinor.publish $true
+Assert-Equal $manualMinor.pluginVersions['official.english'] '1.5.0'
+Assert-Equal $manualMinor.pluginVersions['official.echo'] '1.0.2'
+
 $newPlugin = @{ PluginVersions = @{ 'official.echo' = '1.0.0'; 'official.new' = '0.1.0' }; ReleasedVersions = @{ 'official.echo' = '1.0.0' } }
 Assert-Equal (Get-PluginReleasePlan -Action push -Tags $tags @newPlugin).publish $true
 $decreased = @{ PluginVersions = @{ 'official.echo' = '0.9.0' }; ReleasedVersions = @{ 'official.echo' = '1.0.0' } }
@@ -56,7 +98,7 @@ $global:pluginReleaseTest = @{
     Calls = [Collections.Generic.List[string]]::new(); HeadSHA = $sha; MainSHA = $sha; TagSHA = $sha
     Tags = @('v1.0.0', 'v1.0.1', 'sdk/v0.1.0'); HeadTags = @(); PublishedTags = @('v1.0.0', 'v1.0.1')
     TagExists = $false; Existing = ''; FailAPI = $false; FailUpload = $false
-    ReleasedVersion = '1.0.0'; FailReadBaseline = $false
+    ReleasedVersion = '1.0.0'; FailReadBaseline = $false; ChangedFiles = @()
 }
 function global:gh {
     $state = $global:pluginReleaseTest
@@ -68,6 +110,15 @@ function global:gh {
         if ($args[-1] -like '*.tag_name') { $state.PublishedTags }
         elseif ($state.Existing) { $state.Existing }
     }
+    if ($args[0] -eq 'release' -and $args[1] -eq 'download') {
+        if ($state.FailReadBaseline) { $global:LASTEXITCODE = 1; return }
+        $outIdx = [Array]::IndexOf($args, '--output')
+        if ($outIdx -ge 0 -and ($outIdx + 1) -lt $args.Count) {
+            $outPath = $args[$outIdx + 1]
+            $catalog = '{"schemaVersion":1,"plugins":[{"id":"official.echo","version":"' + $state.ReleasedVersion + '"}]}'
+            [IO.File]::WriteAllText($outPath, $catalog, [Text.UTF8Encoding]::new($false))
+        }
+    }
     if ($args[0] -eq 'release' -and $args[1] -eq 'upload' -and $state.FailUpload) { $global:LASTEXITCODE = 1 }
 }
 function global:git {
@@ -78,14 +129,10 @@ function global:git {
         'rev-parse' { $state.HeadSHA }
         'rev-list' { $state.TagSHA }
         'tag' { if ($args[1] -eq '--list') { $state.Tags } else { $state.HeadTags } }
+        'diff' { $state.ChangedFiles }
         'ls-remote' {
             if ($args[-1] -eq 'refs/heads/main') { "$($state.MainSHA)`trefs/heads/main" }
             elseif ($state.TagExists) { "$($state.TagSHA)`t$($args[-1])" }
-        }
-        'show' {
-            if ($state.FailReadBaseline) { $global:LASTEXITCODE = 1; return }
-            if ($args[1] -like '*:catalog.source.json') { '[{"id":"official.echo"}]' }
-            else { '{"id":"official.echo","version":"' + $state.ReleasedVersion + '"}' }
         }
     }
 }
@@ -97,9 +144,10 @@ try {
     $planPath = Join-Path $testRoot 'build/plugin-release-plan.json'
     $env:GITHUB_REF = 'refs/heads/main'
     $env:GITHUB_OUTPUT = Join-Path $testRoot 'outputs.txt'
-    # Documentation/comment-only pushes have unchanged versions: they still
-    # build and upload artifacts, without creating a release or a tag.
+    # Documentation/comment-only pushes have unchanged versions and no plugin diff:
+    # they build and upload artifacts without creating a release or a tag.
     [IO.File]::WriteAllText($manifestPath, '{"id":"official.echo","version":"1.0.0"}', $utf8)
+    $global:pluginReleaseTest.ChangedFiles = @('README.md')
     & $prepare -Action push -Repository example/plugins
     $plan = Get-Content -Raw $planPath | ConvertFrom-Json
     Assert-Equal $plan.publish $false
@@ -109,6 +157,15 @@ try {
     & $prepare -Action release -Repository example/plugins
     Assert-Equal (Get-Content -Raw $planPath | ConvertFrom-Json).publish $true
 
+    # Code change under plugins/echo without editing plugin.json auto-bumps 1.0.0 -> 1.0.1 and publishes v1.0.2!
+    $global:pluginReleaseTest.ChangedFiles = @('plugins/echo/main.go')
+    & $prepare -Action push -Repository example/plugins
+    $plan = Get-Content -Raw $planPath | ConvertFrom-Json
+    Assert-Equal $plan.publish $true
+    Assert-Equal $plan.tag 'v1.0.2'
+    Assert-Equal $plan.pluginVersions.'official.echo' '1.0.1'
+
+    $global:pluginReleaseTest.ChangedFiles = @()
     [IO.File]::WriteAllText($manifestPath, '{"id":"official.echo","version":"0.9.0"}', $utf8)
     Assert-Throws { & $prepare -Action push -Repository example/plugins } 'version decreased'
     [IO.File]::WriteAllText($manifestPath, '{"id":"official.echo","version":"1.0.1"}', $utf8)

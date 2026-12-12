@@ -70,7 +70,7 @@ jobs:
           FLUENTLAUNCHER_PLUGIN_PRIVATE_KEY: ${{ secrets.FLUENTLAUNCHER_PLUGIN_PRIVATE_KEY }}
         run: |
           $plan = Get-Content -Raw build/plugin-release-plan.json | ConvertFrom-Json
-          ./scripts/build.ps1 -Tag $plan.tag -Signed:($plan.publish)
+          ./scripts/build.ps1 -Tag $plan.tag -VersionsFile build/plugin-release-plan.json -Signed:($plan.publish)
       - uses: actions/upload-artifact@v4
         if: ${{ !startsWith(github.ref, 'refs/tags/sdk/') && steps.release.outputs.skip != 'true' }}
         with:

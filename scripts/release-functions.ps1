@@ -21,16 +21,83 @@ function Read-PluginVersions {
     return $versions
 }
 
-function Get-PluginVersionChanges {
-    param([hashtable]$Current = @{}, [hashtable]$Released = @{})
-    foreach ($id in ($Current.Keys | Sort-Object)) {
-        if (-not $Released.ContainsKey($id)) {
-            $id
-        } elseif ([version]$Current[$id] -lt [version]$Released[$id]) {
-            throw "Plugin version decreased: $id ($($Released[$id]) -> $($Current[$id]))"
-        } elseif ([version]$Current[$id] -gt [version]$Released[$id]) {
-            $id
+function Convert-CatalogToPluginVersions {
+    param([Parameter(Mandatory)][string]$CatalogJSON)
+    $doc = $CatalogJSON | ConvertFrom-Json
+    if ($null -eq $doc -or $null -eq $doc.plugins) { throw 'Invalid published catalog.json' }
+    $versions = @{}
+    foreach ($p in $doc.plugins) {
+        if ($p.id -cnotmatch '^official\.[a-z0-9_-]+$' -or $p.version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw "Invalid published plugin entry: $($p.id)"
         }
+        $versions[$p.id] = $p.version
+    }
+    return $versions
+}
+
+function Get-ChangedPluginIDs {
+    param(
+        [string[]]$PluginIDs = @(),
+        [string[]]$ChangedFiles = @()
+    )
+    $known = @{}
+    foreach ($id in $PluginIDs) { $known[$id] = $true }
+    $affected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($rawPath in $ChangedFiles) {
+        $path = ($rawPath -replace '\\', '/').Trim()
+        if (-not $path) { continue }
+        # Shared SDK or root Go module updates affect every plugin binary.
+        if ($path -like 'sdk/*' -or $path -eq 'go.mod' -or $path -eq 'go.sum') {
+            foreach ($id in $PluginIDs) { [void]$affected.Add($id) }
+            break
+        }
+        if ($path -cmatch '^plugins/([a-z0-9_-]+)/') {
+            $id = 'official.' + $Matches[1]
+            if ($known.ContainsKey($id)) { [void]$affected.Add($id) }
+        }
+    }
+    return @($affected | Sort-Object)
+}
+
+function Resolve-EffectivePluginVersions {
+    param(
+        [hashtable]$Current = @{},
+        [hashtable]$Released = @{},
+        [string[]]$ChangedPlugins = @()
+    )
+    $changedSet = @{}
+    foreach ($id in $ChangedPlugins) { $changedSet[$id] = $true }
+    $effective = [ordered]@{}
+    $bumped = [Collections.Generic.List[string]]::new()
+    foreach ($id in ($Current.Keys | Sort-Object)) {
+        $manifestVer = [version]$Current[$id]
+        if (-not $Released.ContainsKey($id)) {
+            $effective[$id] = $Current[$id]
+            $bumped.Add($id)
+            continue
+        }
+        $releasedVer = [version]$Released[$id]
+        if ($manifestVer -gt $releasedVer) {
+            # Manual minor/major/patch bump in plugin.json always wins.
+            $effective[$id] = $Current[$id]
+            $bumped.Add($id)
+        } elseif ($manifestVer.Major -lt $releasedVer.Major -or
+            ($manifestVer.Major -eq $releasedVer.Major -and $manifestVer.Minor -lt $releasedVer.Minor)) {
+            throw "Plugin version decreased: $id ($($Released[$id]) -> $($Current[$id]))"
+        } else {
+            # Same Major.Minor (manifest patch may lag behind previous CI auto-bumps).
+            if ($changedSet.ContainsKey($id)) {
+                $nextVer = '{0}.{1}.{2}' -f $releasedVer.Major, $releasedVer.Minor, ($releasedVer.Build + 1)
+                $effective[$id] = $nextVer
+                $bumped.Add($id)
+            } else {
+                $effective[$id] = $Released[$id]
+            }
+        }
+    }
+    return [pscustomobject]@{
+        Versions = $effective
+        Changed  = @($bumped)
     }
 }
 
@@ -42,15 +109,27 @@ function Get-PluginReleasePlan {
         [string[]]$HeadTags = @(),
         [string[]]$PublishedTags = @(),
         [hashtable]$PluginVersions = @{},
-        [hashtable]$ReleasedVersions = @{}
+        [hashtable]$ReleasedVersions = @{},
+        [string[]]$ChangedFiles = @()
     )
-    $plan = [pscustomobject]@{ action = $Action; tag = 'local'; publish = $false; skip = $false }
+    $plan = [pscustomobject]@{
+        action         = $Action
+        tag            = 'local'
+        publish        = $false
+        skip           = $false
+        pluginVersions = [ordered]@{}
+        changedPlugins = @()
+    }
     if ($Action -eq 'build') { return $plan }
 
     $pattern = '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
     $published = @($PublishedTags | Where-Object { $_ -cmatch $pattern })
     $latestPublished = $published | Sort-Object { [version]$_.Substring(1) } -Descending | Select-Object -First 1
-    $changes = @(Get-PluginVersionChanges -Current $PluginVersions -Released $ReleasedVersions)
+    $changedByDiff = @(Get-ChangedPluginIDs -PluginIDs @($PluginVersions.Keys) -ChangedFiles $ChangedFiles)
+    $resolved = Resolve-EffectivePluginVersions -Current $PluginVersions -Released $ReleasedVersions -ChangedPlugins $changedByDiff
+    $plan.pluginVersions = $resolved.Versions
+    $plan.changedPlugins = $resolved.Changed
+
     if ($Action -eq 'tag') {
         if ($Tag -cnotmatch $pattern) { throw 'Plugin collection tags must be stable vX.Y.Z versions' }
         if ($latestPublished -and [version]$Tag.Substring(1) -le [version]$latestPublished.Substring(1)) {
@@ -63,7 +142,7 @@ function Get-PluginReleasePlan {
             $plan.skip = $true
             return $plan
         }
-        if ($Action -eq 'push' -and $changes.Count -eq 0) { return $plan }
+        if ($Action -eq 'push' -and $resolved.Changed.Count -eq 0) { return $plan }
         $latest = @($Tags + $PublishedTags) | Where-Object { $_ -cmatch $pattern } |
             Sort-Object { [version]$_.Substring(1) } -Descending | Select-Object -First 1
         if ($latest -and $latest -cin $HeadTags) {

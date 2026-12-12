@@ -54,14 +54,67 @@ func main() {
 	tag := flag.String("tag", "local", "release tag")
 	repository := flag.String("repository", "FluentLauncher/FluentLauncher-plugins", "public release repository")
 	signed := flag.Bool("signed", false, "sign the exact catalogue bytes")
+	versionsFile := flag.String("versions", "", "optional JSON file with pluginVersions overrides")
 	flag.Parse()
-	if err := build(*tag, *repository, *signed); err != nil {
+	if err := build(*tag, *repository, *signed, *versionsFile); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func build(tag, repository string, signed bool) error {
+func loadVersionOverrides(path string) (map[string]string, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		PluginVersions map[string]string `json:"pluginVersions"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("invalid versions file: %w", err)
+	}
+	return doc.PluginVersions, nil
+}
+
+// rewriteManifestVersion updates the top-level "version" field of a plugin.json
+// payload while preserving all other fields and formatting.
+func rewriteManifestVersion(manifestBytes []byte, oldVersion, newVersion string) ([]byte, error) {
+	if oldVersion == newVersion {
+		return manifestBytes, nil
+	}
+	re := regexp.MustCompile(`("version"\s*:\s*")` + regexp.QuoteMeta(oldVersion) + `(")`)
+	replaced := false
+	out := re.ReplaceAllFunc(manifestBytes, func(match []byte) []byte {
+		if replaced {
+			return match
+		}
+		replaced = true
+		return re.ReplaceAll(match, []byte("${1}"+newVersion+"${2}"))
+	})
+	if !replaced {
+		var obj map[string]any
+		if err := json.Unmarshal(manifestBytes, &obj); err != nil {
+			return nil, err
+		}
+		obj["version"] = newVersion
+		var err error
+		out, err = json.MarshalIndent(obj, "", "  ")
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, '\n')
+	}
+	var check manifest
+	if err := json.Unmarshal(out, &check); err != nil || check.Version != newVersion {
+		return nil, fmt.Errorf("failed to rewrite manifest version to %s", newVersion)
+	}
+	return out, nil
+}
+
+func build(tag, repository string, signed bool, versionsFile string) error {
 	if !regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`).MatchString(repository) {
 		return fmt.Errorf("invalid repository")
 	}
@@ -79,6 +132,10 @@ func build(tag, repository string, signed bool) error {
 		if !key.Public().(ed25519.PublicKey).Equal(ed25519.PublicKey(pub)) {
 			return fmt.Errorf("plugin signing keys do not match")
 		}
+	}
+	versionOverrides, err := loadVersionOverrides(versionsFile)
+	if err != nil {
+		return err
 	}
 	data, err := os.ReadFile("catalog.source.json")
 	if err != nil {
@@ -114,6 +171,16 @@ func build(tag, repository string, signed bool) error {
 		}
 		if m.ID != e.ID || m.ProtocolVersion != 1 || !regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`).MatchString(m.Version) || !regexp.MustCompile(`^[A-Za-z0-9_-]+\.exe$`).MatchString(m.Executable) {
 			return fmt.Errorf("invalid manifest: %s", e.ID)
+		}
+		if override := strings.TrimSpace(versionOverrides[e.ID]); override != "" && override != m.Version {
+			if !regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`).MatchString(override) {
+				return fmt.Errorf("invalid override version for %s: %s", e.ID, override)
+			}
+			manifestBytes, err = rewriteManifestVersion(manifestBytes, m.Version, override)
+			if err != nil {
+				return fmt.Errorf("rewrite manifest %s: %w", e.ID, err)
+			}
+			m.Version = override
 		}
 		e.Version, e.ProtocolVersion = m.Version, m.ProtocolVersion
 		e.Author, e.Homepage = m.Author, m.Homepage

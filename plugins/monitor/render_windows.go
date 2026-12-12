@@ -583,74 +583,84 @@ func buildTaskbarColumns(cfg Config, tb taskbarLayout, snap Snapshot) []taskbarC
 			cols = append(cols, taskbarColumn{
 				topText: cpuText, botText: memText,
 				topColor: cpuCol, botColor: memCol,
-				widthDip: scaledW(54), align: stringAlignNear,
+				widthDip: scaledW(60), align: stringAlignNear,
 			})
 		} else if cfg.TaskbarShowCPU {
 			cols = append(cols, taskbarColumn{
 				topText: cpuText, topColor: cpuCol,
-				widthDip: scaledW(54), singleRow: true, align: stringAlignNear,
+				widthDip: scaledW(60), singleRow: true, align: stringAlignNear,
 			})
 		} else {
 			cols = append(cols, taskbarColumn{
 				topText: memText, topColor: memCol,
-				widthDip: scaledW(54), singleRow: true, align: stringAlignNear,
+				widthDip: scaledW(60), singleRow: true, align: stringAlignNear,
 			})
 		}
 	}
 
-	// 2. GPU & Temperature column
-	if cfg.TaskbarShowGPU || cfg.TaskbarShowTemp {
+	// 2. GPU column (independent from temperature toggle)
+	if cfg.TaskbarShowGPU {
 		gpuText := "GPU --"
 		if snap.GPU.Available {
 			gpuText = fmt.Sprintf("GPU %2.0f%%", snap.GPU.Primary.UsagePercent)
 		}
-		tempText := "--°C"
-		tempCol := textMuted
-		if snap.Temp.HasCPUTemp && !cfg.TaskbarShowGPU {
-			tempText = fmt.Sprintf("CPU %.0f°C", snap.Temp.CPUTempC)
-			if snap.Temp.CPUTempC >= cfg.TempAlertThreshold {
-				tempCol = dangerCol
-			}
-		} else if snap.Temp.HasGPUTemp {
-			tempText = fmt.Sprintf("%.0f°C", snap.Temp.GPUTempC)
-			if snap.Temp.GPUTempC >= cfg.TempAlertThreshold {
-				tempCol = dangerCol
-			}
-		} else if snap.Temp.HasCPUTemp {
-			tempText = fmt.Sprintf("%.0f°C", snap.Temp.CPUTempC)
-			if snap.Temp.CPUTempC >= cfg.TempAlertThreshold {
-				tempCol = dangerCol
-			}
-		} else if snap.GPU.Available && snap.GPU.Primary.VRAMTotal > 0 {
-			tempText = FormatBytes(snap.GPU.Primary.VRAMUsed)
-		}
-
-		if cfg.TaskbarShowGPU && cfg.TaskbarShowTemp {
+		if snap.GPU.Available && snap.GPU.Primary.VRAMTotal > 0 {
 			cols = append(cols, taskbarColumn{
-				topText: gpuText, botText: tempText,
-				topColor: gpuCol, botColor: tempCol,
-				widthDip: scaledW(54), align: stringAlignNear,
-			})
-		} else if cfg.TaskbarShowGPU {
-			cols = append(cols, taskbarColumn{
-				topText: gpuText, botText: tempText,
+				topText: gpuText, botText: FormatBytes(snap.GPU.Primary.VRAMUsed),
 				topColor: gpuCol, botColor: textMuted,
-				widthDip: scaledW(54), align: stringAlignNear,
+				widthDip: scaledW(62), align: stringAlignNear,
 			})
 		} else {
-			// Temp only
-			topT := tempText
-			botT := ""
-			single := true
-			if snap.Temp.HasCPUTemp && snap.Temp.HasGPUTemp {
-				topT = fmt.Sprintf("C %.0f°C", snap.Temp.CPUTempC)
-				botT = fmt.Sprintf("G %.0f°C", snap.Temp.GPUTempC)
-				single = false
-			}
 			cols = append(cols, taskbarColumn{
-				topText: topT, botText: botT,
-				topColor: tempCol, botColor: textMuted,
-				widthDip: scaledW(48), singleRow: single, align: stringAlignNear,
+				topText: gpuText, topColor: gpuCol,
+				widthDip: scaledW(62), singleRow: true, align: stringAlignNear,
+			})
+		}
+	}
+
+	// 3. Temperature column (independent from GPU toggle; always shows both CPU & GPU temps when available)
+	if cfg.TaskbarShowTemp {
+		tbTempCol := func(tempC float64) uint32 {
+			if tempC >= cfg.TempAlertThreshold {
+				return dangerCol
+			}
+			if tempC >= cfg.TempAlertThreshold-10 {
+				return warnCol
+			}
+			return textMain
+		}
+		switch {
+		case snap.Temp.HasCPUTemp && snap.Temp.HasGPUTemp:
+			cols = append(cols, taskbarColumn{
+				topText:  fmt.Sprintf("C %.0f°C", snap.Temp.CPUTempC),
+				botText:  fmt.Sprintf("G %.0f°C", snap.Temp.GPUTempC),
+				topColor: tbTempCol(snap.Temp.CPUTempC),
+				botColor: tbTempCol(snap.Temp.GPUTempC),
+				widthDip: scaledW(50), align: stringAlignNear,
+			})
+		case snap.Temp.HasCPUTemp:
+			cols = append(cols, taskbarColumn{
+				topText:   fmt.Sprintf("C %.0f°C", snap.Temp.CPUTempC),
+				topColor:  tbTempCol(snap.Temp.CPUTempC),
+				widthDip:  scaledW(50),
+				singleRow: true,
+				align:     stringAlignNear,
+			})
+		case snap.Temp.HasGPUTemp:
+			cols = append(cols, taskbarColumn{
+				topText:   fmt.Sprintf("G %.0f°C", snap.Temp.GPUTempC),
+				topColor:  tbTempCol(snap.Temp.GPUTempC),
+				widthDip:  scaledW(50),
+				singleRow: true,
+				align:     stringAlignNear,
+			})
+		default:
+			cols = append(cols, taskbarColumn{
+				topText:   "--°C",
+				topColor:  textMuted,
+				widthDip:  scaledW(42),
+				singleRow: true,
+				align:     stringAlignNear,
 			})
 		}
 	}

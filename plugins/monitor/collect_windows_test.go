@@ -177,6 +177,39 @@ func TestTaskbarCustomColumnsGapAndColors(t *testing.T) {
 	if wLarge-wSmall != 20 {
 		t.Fatalf("expected width delta 20 for gap +20, got %d (%d -> %d)", wLarge-wSmall, wSmall, wLarge)
 	}
+
+	// GPU and Temperature toggles must render independent columns so CPU temp is never hidden when GPU is enabled.
+	snapBoth := snap
+	snapBoth.GPU = GPUMetrics{
+		Available: true,
+		Primary:   GPUAdapter{UsagePercent: 47, VRAMUsed: 3600 * 1024 * 1024, VRAMTotal: 8192 * 1024 * 1024},
+	}
+	snapBoth.Temp = TempMetrics{HasCPUTemp: true, CPUTempC: 65, HasGPUTemp: true, GPUTempC: 50}
+
+	cfgGPUAndTemp := DefaultConfig()
+	cfgGPUAndTemp.TaskbarShowCPU = false
+	cfgGPUAndTemp.TaskbarShowMem = false
+	cfgGPUAndTemp.TaskbarShowGPU = true
+	cfgGPUAndTemp.TaskbarShowTemp = true
+	cfgGPUAndTemp.TaskbarShowNet = true
+	colsBoth := buildTaskbarColumns(cfgGPUAndTemp, tb, snapBoth)
+	if len(colsBoth) != 3 {
+		t.Fatalf("expected 3 independent columns (GPU + Temp + Net), got %d: %+v", len(colsBoth), colsBoth)
+	}
+	if colsBoth[0].topText != "GPU 47%" {
+		t.Fatalf("unexpected GPU column: %+v", colsBoth[0])
+	}
+	if colsBoth[1].topText != "C 65°C" || colsBoth[1].botText != "G 50°C" || colsBoth[1].singleRow {
+		t.Fatalf("expected both CPU & GPU temps when GPU is enabled, got: %+v", colsBoth[1])
+	}
+
+	// GPU enabled with temperature disabled must not leak temperature text.
+	cfgGPUOnly := cfgGPUAndTemp
+	cfgGPUOnly.TaskbarShowTemp = false
+	colsGPUOnly := buildTaskbarColumns(cfgGPUOnly, tb, snapBoth)
+	if len(colsGPUOnly) != 2 || colsGPUOnly[0].topText != "GPU 47%" || colsGPUOnly[0].botText == "50°C" {
+		t.Fatalf("unexpected GPU-only columns: %+v", colsGPUOnly)
+	}
 }
 
 func TestParseLocaleAndHexColor(t *testing.T) {

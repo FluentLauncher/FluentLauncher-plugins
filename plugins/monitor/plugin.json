@@ -1,7 +1,7 @@
 {
   "id": "official.monitor",
   "name": "桌面监控",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "protocolVersion": 1,
   "executable": "monitor.exe",
   "settingsView": "settings",

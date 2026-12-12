@@ -16,15 +16,23 @@ import (
 )
 
 type monitorHandler struct {
-	mu         sync.Mutex
-	host       pluginsdk.Host
-	cfg        Config
-	lang       langCode
-	collector  *Collector
-	desktop    *desktopUI
-	views      *viewManager
-	lastAlerts map[string]time.Time
-	driverBusy atomic.Bool
+	mu           sync.Mutex
+	host         pluginsdk.Host
+	cfg          Config
+	lang         langCode
+	collector    *Collector
+	desktop      *desktopUI
+	views        *viewManager
+	lastAlerts   map[string]time.Time
+	driverBusy   atomic.Bool
+
+	saveMu       sync.Mutex
+	pendingSaves map[string]any
+	saveTimer    *time.Timer
+	saveRunning  bool
+	saveDone     chan struct{}
+	selfEchoes   int
+	lastSelfSave time.Time
 }
 
 func newMonitorHandler() *monitorHandler {
@@ -37,6 +45,7 @@ func newMonitorHandler() *monitorHandler {
 	h.views = newViewManager(h)
 	h.desktop = newDesktopUI(h.collector, desktopCallbacks{
 		onSettingToggle: h.persistSetting,
+		onSettingsBatch: h.persistSettingsBatch,
 		onOpenDashboard: func() {
 			_ = exec.Command("taskmgr.exe").Start()
 		},
@@ -46,6 +55,7 @@ func newMonitorHandler() *monitorHandler {
 }
 
 func (h *monitorHandler) Close() {
+	h.flushPendingSaves()
 	if h.desktop != nil {
 		h.desktop.Close()
 	}
@@ -115,8 +125,30 @@ func (h *monitorHandler) maybeAutoInstallPawnIO(dataDir string) {
 }
 
 func (h *monitorHandler) SettingsChanged(ctx context.Context) error {
+	if h.consumeSelfSettingsEcho() {
+		return nil
+	}
 	go h.reloadSettings()
 	return nil
+}
+
+func (h *monitorHandler) consumeSelfSettingsEcho() bool {
+	h.saveMu.Lock()
+	defer h.saveMu.Unlock()
+	if h.selfEchoes > 0 && time.Since(h.lastSelfSave) > 3*time.Second {
+		h.selfEchoes = 0
+	}
+	if len(h.pendingSaves) > 0 || h.saveRunning {
+		if h.selfEchoes > 0 {
+			h.selfEchoes--
+		}
+		return true
+	}
+	if h.selfEchoes > 0 {
+		h.selfEchoes--
+		return true
+	}
+	return false
 }
 
 func (h *monitorHandler) reloadSettings() {
@@ -132,6 +164,13 @@ func (h *monitorHandler) reloadSettings() {
 	if err := host.Call(ctx, "settings.get", nil, &res); err != nil {
 		return
 	}
+	// If newer local edits queued while settings.get was in flight, do not clobber them.
+	h.saveMu.Lock()
+	hasLocalEdits := len(h.pendingSaves) > 0 || h.saveRunning
+	h.saveMu.Unlock()
+	if hasLocalEdits {
+		return
+	}
 	cfg := ParseConfig(res.Values)
 	h.mu.Lock()
 	h.cfg = cfg
@@ -139,8 +178,7 @@ func (h *monitorHandler) reloadSettings() {
 	h.desktop.ApplyConfig(cfg)
 }
 
-func (h *monitorHandler) persistSetting(key string, value any) {
-	h.mu.Lock()
+func (h *monitorHandler) applyLocalSettingValueLocked(key string, value any) {
 	switch key {
 	case "showFloat":
 		if b, ok := value.(bool); ok {
@@ -171,30 +209,143 @@ func (h *monitorHandler) persistSetting(key string, value any) {
 			h.cfg.HideOnFullscreen = b
 		}
 	}
-	host := h.host
-	h.mu.Unlock()
+}
 
-	if host != nil && host.Supports("settings.set", 1) {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = host.Call(ctx, "settings.set", map[string]any{"key": key, "value": value}, nil)
+func (h *monitorHandler) persistSetting(key string, value any) {
+	h.persistSettingsBatch(map[string]any{key: value})
+}
+
+func (h *monitorHandler) persistSettingsBatch(updates map[string]any) {
+	if len(updates) == 0 {
+		return
 	}
+	h.mu.Lock()
+	for k, v := range updates {
+		h.applyLocalSettingValueLocked(k, v)
+	}
+	h.mu.Unlock()
+	h.enqueueSettingsSave(updates, 0)
 }
 
 func (h *monitorHandler) applyConfigUpdates(cfg Config, updates map[string]any) {
 	h.mu.Lock()
 	h.cfg = cfg
-	host := h.host
 	h.mu.Unlock()
 	h.desktop.ApplyConfig(cfg)
-	if host != nil && host.Supports("settings.set", 1) && len(updates) > 0 {
-		go func() {
-			for k, val := range updates {
-				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				_ = host.Call(ctx, "settings.set", map[string]any{"key": k, "value": val}, nil)
-				cancel()
+	if len(updates) > 0 {
+		h.enqueueSettingsSave(updates, 120*time.Millisecond)
+	}
+}
+
+// enqueueSettingsSave coalesces rapid setting edits (such as dragging a slider)
+// into serialized host.settings.set calls and suppresses self-triggered
+// settingsChanged echoes so stale disk snapshots never overwrite live edits.
+func (h *monitorHandler) enqueueSettingsSave(updates map[string]any, delay time.Duration) {
+	if len(updates) == 0 {
+		return
+	}
+	host := h.getHost()
+	if host == nil || !host.Supports("settings.set", 1) {
+		return
+	}
+	h.saveMu.Lock()
+	if h.pendingSaves == nil {
+		h.pendingSaves = make(map[string]any, len(updates))
+	}
+	for k, v := range updates {
+		h.pendingSaves[k] = v
+	}
+	if h.saveRunning {
+		h.saveMu.Unlock()
+		return
+	}
+	if delay <= 0 {
+		if h.saveTimer != nil {
+			h.saveTimer.Stop()
+			h.saveTimer = nil
+		}
+		h.startSaveWorkerLocked()
+		h.saveMu.Unlock()
+		return
+	}
+	if h.saveTimer != nil {
+		h.saveTimer.Reset(delay)
+	} else {
+		h.saveTimer = time.AfterFunc(delay, func() {
+			h.saveMu.Lock()
+			h.saveTimer = nil
+			if !h.saveRunning && len(h.pendingSaves) > 0 {
+				h.startSaveWorkerLocked()
 			}
+			h.saveMu.Unlock()
+		})
+	}
+	h.saveMu.Unlock()
+}
+
+func (h *monitorHandler) startSaveWorkerLocked() {
+	h.saveRunning = true
+	done := make(chan struct{})
+	h.saveDone = done
+	go func() {
+		defer func() {
+			h.saveMu.Lock()
+			h.saveRunning = false
+			close(done)
+			h.saveMu.Unlock()
 		}()
+		for {
+			h.saveMu.Lock()
+			if len(h.pendingSaves) == 0 {
+				h.saveMu.Unlock()
+				return
+			}
+			batch := h.pendingSaves
+			h.pendingSaves = nil
+			h.saveMu.Unlock()
+
+			host := h.getHost()
+			if host == nil || !host.Supports("settings.set", 1) {
+				return
+			}
+			for k, val := range batch {
+				h.saveMu.Lock()
+				h.selfEchoes++
+				h.lastSelfSave = time.Now()
+				h.saveMu.Unlock()
+
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				err := host.Call(ctx, "settings.set", map[string]any{"key": k, "value": val}, nil)
+				cancel()
+				if err != nil {
+					h.saveMu.Lock()
+					if h.selfEchoes > 0 {
+						h.selfEchoes--
+					}
+					h.saveMu.Unlock()
+				}
+			}
+		}
+	}()
+}
+
+func (h *monitorHandler) flushPendingSaves() {
+	h.saveMu.Lock()
+	if h.saveTimer != nil {
+		h.saveTimer.Stop()
+		h.saveTimer = nil
+	}
+	if !h.saveRunning && len(h.pendingSaves) > 0 {
+		h.startSaveWorkerLocked()
+	}
+	done := h.saveDone
+	running := h.saveRunning
+	h.saveMu.Unlock()
+	if running && done != nil {
+		select {
+		case <-done:
+		case <-time.After(1500 * time.Millisecond):
+		}
 	}
 }
 
@@ -224,7 +375,7 @@ func (h *monitorHandler) toggleBoolSetting(key string) bool {
 	h.cfg = cfg
 	h.mu.Unlock()
 	h.desktop.ApplyConfig(cfg)
-	go h.persistSetting(key, next)
+	h.enqueueSettingsSave(map[string]any{key: next}, 0)
 	return next
 }
 
@@ -232,15 +383,16 @@ func (h *monitorHandler) cycleFloatStyle() string {
 	cfg := h.getConfig()
 	next := NextStyle(cfg.FloatStyle)
 	cfg.FloatStyle = next
+	updates := map[string]any{"floatStyle": next}
 	if !cfg.ShowFloat {
 		cfg.ShowFloat = true
-		go h.persistSetting("showFloat", true)
+		updates["showFloat"] = true
 	}
 	h.mu.Lock()
 	h.cfg = cfg
 	h.mu.Unlock()
 	h.desktop.ApplyConfig(cfg)
-	go h.persistSetting("floatStyle", next)
+	h.enqueueSettingsSave(updates, 0)
 	return next
 }
 

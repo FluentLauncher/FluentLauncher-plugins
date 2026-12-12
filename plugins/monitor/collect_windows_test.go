@@ -4,7 +4,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"image"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
@@ -269,5 +272,141 @@ func TestDynamicSettingsViewTabsConditionalAndEvents(t *testing.T) {
 		SessionID: "sv1", ViewID: viewIDSettings, Type: pluginsdk.ViewEventChange, TargetID: "showTaskbar", Value: "false",
 	})
 	_ = h.CloseView(context.Background(), pluginsdk.ViewCloseRequest{SessionID: "sv1"})
+}
+
+type fakeMonitorHost struct {
+	mu          sync.Mutex
+	values      map[string]any
+	setCalls    atomic.Int32
+	getCalls    atomic.Int32
+	onSetNotify func()
+}
+
+func (f *fakeMonitorHost) Supports(service string, version int) bool {
+	return service == "settings.get" || service == "settings.set"
+}
+
+func (f *fakeMonitorHost) Configuration() pluginsdk.HostConfiguration {
+	return pluginsdk.HostConfiguration{APIVersion: 1, Locale: "zh-CN"}
+}
+
+func (f *fakeMonitorHost) Call(ctx context.Context, method string, params any, result any) error {
+	switch method {
+	case "settings.set":
+		f.setCalls.Add(1)
+		if m, ok := params.(map[string]any); ok {
+			f.mu.Lock()
+			if f.values == nil {
+				f.values = map[string]any{}
+			}
+			if key, ok := m["key"].(string); ok {
+				f.values[key] = m["value"]
+			}
+			f.mu.Unlock()
+		}
+		if f.onSetNotify != nil {
+			go f.onSetNotify()
+		}
+	case "settings.get":
+		f.getCalls.Add(1)
+		f.mu.Lock()
+		cp := make(map[string]any, len(f.values))
+		for k, v := range f.values {
+			cp[k] = v
+		}
+		f.mu.Unlock()
+		if result != nil {
+			raw, _ := json.Marshal(map[string]any{"values": cp})
+			return json.Unmarshal(raw, result)
+		}
+	}
+	return nil
+}
+
+func TestSettingsSaveCoalesceAndEchoSuppression(t *testing.T) {
+	h := newMonitorHandler()
+	defer h.Close()
+
+	host := &fakeMonitorHost{
+		values: map[string]any{
+			"showFloat":      false,
+			"showTaskbar":    false,
+			"taskbarOffsetX": 0,
+		},
+	}
+	host.onSetNotify = func() {
+		_ = h.SettingsChanged(context.Background())
+	}
+	h.mu.Lock()
+	h.host = host
+	h.cfg.ShowFloat = false
+	h.cfg.ShowTaskbar = false
+	h.mu.Unlock()
+
+	// Simulate rapid slider drag: 40 updates in quick succession.
+	for i := 1; i <= 40; i++ {
+		cfg := h.getConfig()
+		cfg.TaskbarOffsetX = i * 4
+		h.applyConfigUpdates(cfg, map[string]any{"taskbarOffsetX": cfg.TaskbarOffsetX})
+	}
+	h.flushPendingSaves()
+	time.Sleep(50 * time.Millisecond)
+
+	if got := h.getConfig().TaskbarOffsetX; got != 160 {
+		t.Fatalf("expected final taskbarOffsetX=160, got %d", got)
+	}
+	if calls := host.setCalls.Load(); calls > 4 {
+		t.Fatalf("expected coalesced settings.set calls <= 4, got %d", calls)
+	}
+	if gets := host.getCalls.Load(); gets != 0 {
+		t.Fatalf("expected self settingsChanged echoes suppressed (0 settings.get), got %d", gets)
+	}
+
+	// External host edit (not initiated by plugin) must still trigger reloadSettings.
+	host.mu.Lock()
+	host.values["taskbarOffsetX"] = -120
+	host.mu.Unlock()
+	if err := h.SettingsChanged(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if h.getConfig().TaskbarOffsetX == -120 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if got := h.getConfig().TaskbarOffsetX; got != -120 {
+		t.Fatalf("expected external SettingsChanged to reload taskbarOffsetX=-120, got %d", got)
+	}
+}
+
+func TestHideTaskbarDestroysAndRecreatesWindow(t *testing.T) {
+	h := newMonitorHandler()
+	defer h.Close()
+
+	done := make(chan struct{})
+	var firstHwnd, secondHwnd uintptr
+	var firstValidAfterHide bool
+	h.desktop.post(func() {
+		defer close(done)
+		firstHwnd = h.desktop.createTaskbarWindow()
+		h.desktop.hideTaskbar()
+		firstValidAfterHide = isWindow(firstHwnd)
+		if h.desktop.taskbarHwnd != 0 || h.desktop.attachedTrayHwnd != 0 || h.desktop.taskbarSurf != nil {
+			t.Errorf("expected taskbar state cleared after hideTaskbar: hwnd=%#x tray=%#x surf=%v",
+				h.desktop.taskbarHwnd, h.desktop.attachedTrayHwnd, h.desktop.taskbarSurf)
+		}
+		secondHwnd = h.desktop.createTaskbarWindow()
+		h.desktop.hideTaskbar()
+	})
+	<-done
+
+	if firstHwnd == 0 || secondHwnd == 0 {
+		t.Fatalf("expected non-zero taskbar windows: first=%#x second=%#x", firstHwnd, secondHwnd)
+	}
+	if firstValidAfterHide {
+		t.Fatalf("expected first taskbar HWND %#x destroyed on hideTaskbar", firstHwnd)
+	}
 }
 

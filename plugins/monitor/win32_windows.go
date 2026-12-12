@@ -414,6 +414,10 @@ func setWindowExStyleBit(hwnd uintptr, bit uintptr, enable bool) {
 	call(user32Mod, "SetWindowLongPtrW", hwnd, gwlExStyle, ex)
 }
 
+func isWindow(hwnd uintptr) bool {
+	return hwnd != 0 && call(user32Mod, "IsWindow", hwnd) != 0
+}
+
 func isWindowVisible(hwnd uintptr) bool {
 	return hwnd != 0 && call(user32Mod, "IsWindowVisible", hwnd) != 0
 }
@@ -463,7 +467,7 @@ func detachFromTaskbar(hwnd uintptr) {
 	}
 	call(user32Mod, "SetParent", hwnd, 0)
 	style := call(user32Mod, "GetWindowLongPtrW", hwnd, gwlStyle)
-	style &^= wsChild
+	style &^= wsChild | wsClipSiblings
 	style |= wsPopup
 	call(user32Mod, "SetWindowLongPtrW", hwnd, gwlStyle, style)
 }

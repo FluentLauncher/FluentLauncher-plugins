@@ -34,6 +34,7 @@ const (
 
 type desktopCallbacks struct {
 	onSettingToggle func(key string, value any)
+	onSettingsBatch func(updates map[string]any)
 	onOpenDashboard func()
 	onSampleTick    func(snap Snapshot)
 }
@@ -41,8 +42,11 @@ type desktopCallbacks struct {
 type desktopUI struct {
 	mu          sync.Mutex
 	tasks       []func()
+	pendingCfg  *Config
 	ready       chan struct{}
 	closed      atomic.Bool
+	hInst       uintptr
+	className   *uint16
 	msgHwnd     uintptr
 	floatHwnd   uintptr
 	taskbarHwnd uintptr
@@ -142,18 +146,31 @@ func (d *desktopUI) SetDataDir(dir string) {
 }
 
 func (d *desktopUI) ApplyConfig(cfg Config) {
-	d.post(func() {
-		prevInterval := d.cfg.RefreshMs
-		d.cfg = cfg
-		d.activeFlag.Store(cfg.ShowFloat || cfg.ShowTaskbar)
-		if prevInterval != cfg.RefreshMs && d.msgHwnd != 0 {
-			call(user32Mod, "SetTimer", d.msgHwnd, timerTickID, uintptr(max(250, cfg.RefreshMs)), 0)
-		}
-		if !cfg.ShowTaskbar || !cfg.TaskbarHoverFlyout {
-			d.hideFlyout()
-		}
-		d.syncWindows(true)
-	})
+	if d == nil || d.closed.Load() {
+		return
+	}
+	cp := cfg
+	d.mu.Lock()
+	needPost := d.pendingCfg == nil
+	d.pendingCfg = &cp
+	hwnd := d.msgHwnd
+	d.mu.Unlock()
+	if needPost && hwnd != 0 {
+		call(user32Mod, "PostMessageW", hwnd, msgRunTask, 0, 0)
+	}
+}
+
+func (d *desktopUI) applyConfigOnLoop(cfg Config) {
+	prevInterval := d.cfg.RefreshMs
+	d.cfg = cfg
+	d.activeFlag.Store(cfg.ShowFloat || cfg.ShowTaskbar)
+	if prevInterval != cfg.RefreshMs && d.msgHwnd != 0 {
+		call(user32Mod, "SetTimer", d.msgHwnd, timerTickID, uintptr(max(250, cfg.RefreshMs)), 0)
+	}
+	if !cfg.ShowTaskbar || !cfg.TaskbarHoverFlyout {
+		d.hideFlyout()
+	}
+	d.syncWindows(true)
 }
 
 func (d *desktopUI) ApplyTheme(t pluginsdk.Theme) {
@@ -195,13 +212,7 @@ func (d *desktopUI) runLoop() {
 		if d.flyoutHwnd != 0 {
 			call(user32Mod, "DestroyWindow", d.flyoutHwnd)
 		}
-		if d.taskbarHwnd != 0 {
-			if d.attachedTrayHwnd != 0 {
-				detachFromTaskbar(d.taskbarHwnd)
-				d.attachedTrayHwnd = 0
-			}
-			call(user32Mod, "DestroyWindow", d.taskbarHwnd)
-		}
+		d.destroyTaskbarWindow()
 		if d.floatHwnd != 0 {
 			call(user32Mod, "DestroyWindow", d.floatHwnd)
 		}
@@ -216,6 +227,8 @@ func (d *desktopUI) runLoop() {
 
 	hInst := call(kernel32Mod, "GetModuleHandleW", 0)
 	className, _ := windows.UTF16PtrFromString("FluentLauncherMonitorWnd")
+	d.hInst = hInst
+	d.className = className
 	wndProc := syscall.NewCallback(monitorWndProc)
 	wc := wndClassExW{
 		Size:      uint32(unsafe.Sizeof(wndClassExW{})),
@@ -242,14 +255,6 @@ func (d *desktopUI) runLoop() {
 		uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(titleFloat)),
 		wsPopup,
 		0, 0, 220, 140, 0, 0, hInst, 0,
-	)
-
-	titleTB, _ := windows.UTF16PtrFromString("FLMonitorTaskbar")
-	d.taskbarHwnd = call(user32Mod, "CreateWindowExW",
-		wsExToolWindow|wsExLayered|wsExNoActivate,
-		uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(titleTB)),
-		wsPopup,
-		0, 0, 150, 40, 0, 0, hInst, 0,
 	)
 
 	titleFly, _ := windows.UTF16PtrFromString("FLMonitorFlyout")
@@ -283,9 +288,14 @@ func (d *desktopUI) drainTasks() {
 	d.mu.Lock()
 	batch := d.tasks
 	d.tasks = nil
+	pendingCfg := d.pendingCfg
+	d.pendingCfg = nil
 	d.mu.Unlock()
 	for _, fn := range batch {
 		fn()
+	}
+	if pendingCfg != nil {
+		d.applyConfigOnLoop(*pendingCfg)
 	}
 }
 
@@ -424,12 +434,43 @@ func (d *desktopUI) hideWidget(hwnd uintptr) {
 	}
 }
 
-func (d *desktopUI) hideTaskbar() {
-	d.hideWidget(d.taskbarHwnd)
-	if d.attachedTrayHwnd != 0 {
-		detachFromTaskbar(d.taskbarHwnd)
-		d.attachedTrayHwnd = 0
+func (d *desktopUI) createTaskbarWindow() uintptr {
+	if d.className == nil {
+		return 0
 	}
+	titleTB, _ := windows.UTF16PtrFromString("FLMonitorTaskbar")
+	d.taskbarHwnd = call(user32Mod, "CreateWindowExW",
+		wsExToolWindow|wsExLayered|wsExNoActivate,
+		uintptr(unsafe.Pointer(d.className)), uintptr(unsafe.Pointer(titleTB)),
+		wsPopup,
+		0, 0, 150, 40, 0, 0, d.hInst, 0,
+	)
+	return d.taskbarHwnd
+}
+
+// destroyTaskbarWindow tears down the layered taskbar child HWND cleanly.
+// Reusing the same WS_EX_LAYERED HWND across SetParent(0) -> SetParent(Shell_TrayWnd)
+// drops its DWM composition visual on Windows 11 while leaving User32 hit-testing active.
+func (d *desktopUI) destroyTaskbarWindow() {
+	hwnd := d.taskbarHwnd
+	d.taskbarHwnd = 0
+	wasAttached := d.attachedTrayHwnd != 0
+	d.attachedTrayHwnd = 0
+	if hwnd != 0 && isWindow(hwnd) {
+		d.hideWidget(hwnd)
+		if wasAttached {
+			detachFromTaskbar(hwnd)
+		}
+		call(user32Mod, "DestroyWindow", hwnd)
+	}
+	if d.taskbarSurf != nil {
+		d.taskbarSurf.close()
+		d.taskbarSurf = nil
+	}
+}
+
+func (d *desktopUI) hideTaskbar() {
+	d.destroyTaskbarWindow()
 }
 
 func (d *desktopUI) hideFlyout() {
@@ -490,19 +531,30 @@ func (d *desktopUI) paintFloat(snap Snapshot, cpuH, gpuH, netH []float64, forceM
 }
 
 func (d *desktopUI) paintTaskbar(snap Snapshot) {
-	if d.taskbarHwnd == 0 {
-		return
-	}
 	tb := probeTaskbar()
 	if !tb.valid || tb.autoHidden {
-		d.hideWidget(d.taskbarHwnd)
+		if d.taskbarHwnd != 0 {
+			d.hideWidget(d.taskbarHwnd)
+		}
 		return
 	}
 
+	// Recreate a fresh HWND if the previous one was destroyed or belonged to a different Shell_TrayWnd.
+	if d.taskbarHwnd != 0 && (!isWindow(d.taskbarHwnd) || (d.attachedTrayHwnd != 0 && d.attachedTrayHwnd != tb.hwnd)) {
+		d.destroyTaskbarWindow()
+	}
+	if d.taskbarHwnd == 0 {
+		if d.createTaskbarWindow() == 0 {
+			return
+		}
+	}
+
 	// Attach as a real WS_CHILD | WS_EX_LAYERED child of Shell_TrayWnd so it never drops behind the taskbar.
+	newlyAttached := false
 	if d.attachedTrayHwnd != tb.hwnd {
 		if attachToTaskbar(d.taskbarHwnd, tb.hwnd) {
 			d.attachedTrayHwnd = tb.hwnd
+			newlyAttached = true
 		}
 	}
 
@@ -526,13 +578,17 @@ func (d *desktopUI) paintTaskbar(snap Snapshot) {
 		// Parent-client coordinates inside Shell_TrayWnd.
 		relX := rect.Min.X - tb.barRect.Min.X
 		relY := rect.Min.Y - tb.barRect.Min.Y
-		d.taskbarSurf.presentInPlace(d.taskbarHwnd)
+		wasVisible := isWindowVisible(d.taskbarHwnd)
 		call(user32Mod, "SetWindowPos", d.taskbarHwnd, hwndTop,
 			uintptr(relX), uintptr(relY), uintptr(w), uintptr(h),
-			swpNoActivate|swpShowWindow|swpFrameChanged,
+			swpNoActivate|swpFrameChanged,
 		)
-		if !isWindowVisible(d.taskbarHwnd) {
+		d.taskbarSurf.presentInPlace(d.taskbarHwnd)
+		if !wasVisible {
 			call(user32Mod, "ShowWindow", d.taskbarHwnd, swShowNA)
+			if newlyAttached {
+				d.taskbarSurf.presentInPlace(d.taskbarHwnd)
+			}
 		}
 		ensureTopTaskbarChild(d.taskbarHwnd, tb.hwnd)
 	} else {
@@ -691,8 +747,15 @@ func (d *desktopUI) showContextMenu(hwnd uintptr) {
 		d.cfg.ShowTaskbar = false
 		d.activeFlag.Store(false)
 		d.syncWindows(false)
-		notifySetting("showFloat", false)
-		notifySetting("showTaskbar", false)
+		if d.cb.onSettingsBatch != nil {
+			go d.cb.onSettingsBatch(map[string]any{
+				"showFloat":   false,
+				"showTaskbar": false,
+			})
+		} else {
+			notifySetting("showFloat", false)
+			notifySetting("showTaskbar", false)
+		}
 	}
 }
 
@@ -705,7 +768,7 @@ func monitorWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	}
 
 	if d.taskbarMsgID != 0 && msg == d.taskbarMsgID {
-		d.attachedTrayHwnd = 0
+		d.destroyTaskbarWindow()
 		d.syncWindows(true)
 		return 0
 	}
@@ -722,7 +785,6 @@ func monitorWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		}
 		return 0
 	case wmDisplayChange, wmSettingChange, wmDpiChanged:
-		d.attachedTrayHwnd = 0
 		d.syncWindows(true)
 		return 0
 	case wmLButtonDown:
@@ -770,6 +832,10 @@ func monitorWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		d.showContextMenu(hwnd)
 		return 0
 	case wmDestroy:
+		if hwnd == d.taskbarHwnd {
+			d.taskbarHwnd = 0
+			d.attachedTrayHwnd = 0
+		}
 		if hwnd == d.msgHwnd {
 			call(user32Mod, "KillTimer", hwnd, timerTickID)
 			call(user32Mod, "KillTimer", hwnd, timerWatchID)

@@ -17,6 +17,10 @@ func TestJSON(t *testing.T) {
 	if len(outputs) != 2 || !strings.Contains(outputs[0].Text, `"a": 1`) {
 		t.Fatalf("json = %+v", outputs)
 	}
+	inString := run("json", `{"msg":"a,}", "b":2,}`)
+	if len(inString) != 2 || !strings.Contains(inString[0].Text, `"a,}"`) {
+		t.Fatalf("json in-string comma corrupted = %+v", inString)
+	}
 }
 
 func TestBase64(t *testing.T) {

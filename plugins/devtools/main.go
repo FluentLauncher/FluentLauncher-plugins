@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/FluentLauncher/FluentLauncher-plugins/sdk"
 )
@@ -52,15 +53,59 @@ func splitTool(text string) (string, string) {
 }
 
 func subtitle(item toolOutput) string {
-	text := strings.NewReplacer("\r\n", " ⏎ ", "\n", " ⏎ ", "\r", " ⏎ ").Replace(item.Text)
-	if text == "" {
+	if item.Text == "" {
 		return item.Subtitle
 	}
-	runes := []rune(text)
-	if len(runes) <= 120 {
-		return text + " · " + item.Subtitle
+	var b strings.Builder
+	b.Grow(min(len(item.Text), 256) + len(item.Subtitle) + 8)
+	runes := 0
+	truncated := false
+	s := item.Text
+	for i := 0; i < len(s); {
+		if runes >= 120 {
+			truncated = true
+			break
+		}
+		if s[i] == '\r' {
+			if i+1 < len(s) && s[i+1] == '\n' {
+				i += 2
+			} else {
+				i++
+			}
+			// " ⏎ " counts as 3 runes, matching the previous replacer behavior.
+			for _, rep := range " ⏎ " {
+				if runes >= 120 {
+					truncated = true
+					break
+				}
+				b.WriteRune(rep)
+				runes++
+			}
+			continue
+		}
+		if s[i] == '\n' {
+			i++
+			for _, rep := range " ⏎ " {
+				if runes >= 120 {
+					truncated = true
+					break
+				}
+				b.WriteRune(rep)
+				runes++
+			}
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		b.WriteRune(r)
+		runes++
+		i += size
 	}
-	return string(runes[:120]) + "… · " + item.Subtitle
+	if truncated {
+		b.WriteString("…")
+	}
+	b.WriteString(" · ")
+	b.WriteString(item.Subtitle)
+	return b.String()
 }
 
 func itoa(value int) string {

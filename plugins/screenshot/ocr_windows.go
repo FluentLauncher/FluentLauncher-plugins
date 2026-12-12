@@ -28,8 +28,8 @@ const (
 	ocrMaxSide     = 10000 // OcrEngine.MaxImageDimension
 	ocrPixelFormat = 87    // BitmapPixelFormat.Bgra8
 	ocrTimeout     = 20 * time.Second
-	// Selections up to about one 2560×1600 screen are enlarged before recognition.
-	ocrEnlargePixels = 4 << 20
+	// Selections up to 1MP (e.g. 1280×800) are enlarged 2× before recognition; larger regions already have ample resolution.
+	ocrEnlargePixels = 1 << 20
 )
 
 var errNoOCRLanguage = errors.New("系统没有可用的文字识别语言，请在 设置 → 时间和语言 → 语言和区域 中为常用语言安装「光学字符识别」功能")
@@ -65,24 +65,18 @@ func hstringText(value uintptr) string {
 	return windows.UTF16ToString(text)
 }
 
-// ocrBitmap copies the pixels into a SoftwareBitmap the recognizer accepts.
+// ocrBitmap copies the pixels directly into a SoftwareBitmap buffer without intermediate copies.
 func ocrBitmap(img *image.RGBA) (uintptr, error) {
 	w, h := img.Rect.Dx(), img.Rect.Dy()
-	pixels := make([]byte, w*h*4)
-	for y := 0; y < h; y++ {
-		src := img.Pix[y*img.Stride : y*img.Stride+w*4]
-		dst := pixels[y*w*4:]
-		for x := 0; x < w*4; x += 4 {
-			dst[x], dst[x+1], dst[x+2], dst[x+3] = src[x+2], src[x+1], src[x], 255
-		}
-	}
+	byteLen := w * h * 4
 	factory, err := activationFactory("Windows.Storage.Streams.Buffer", &iidBufferFactory)
 	if err != nil {
 		return 0, err
 	}
 	defer comRelease(factory)
-	var buffer, access, address, statics, bitmap uintptr
-	if hr := comCall(factory, 6, uint32(len(pixels)), ptr(&buffer)); hr < 0 {
+	var buffer, access, statics, bitmap uintptr
+	var address unsafe.Pointer
+	if hr := comCall(factory, 6, uint32(byteLen), ptr(&buffer)); hr < 0 {
 		return 0, hresult("无法准备识别图片", hr)
 	}
 	defer comRelease(buffer)
@@ -90,14 +84,19 @@ func ocrBitmap(img *image.RGBA) (uintptr, error) {
 		return 0, hresult("无法准备识别图片", hr)
 	}
 	defer comRelease(access)
-	if hr := comCall(access, 3, ptr(&address)); hr < 0 || address == 0 {
+	if hr := comCall(access, 3, ptr(&address)); hr < 0 || address == nil {
 		return 0, hresult("无法准备识别图片", hr)
 	}
-	if err := windows.WriteProcessMemory(windows.CurrentProcess(), address, &pixels[0], uintptr(len(pixels)), nil); err != nil {
-		return 0, err
+	dstAll := unsafe.Slice((*byte)(address), byteLen)
+	for y := 0; y < h; y++ {
+		src := img.Pix[y*img.Stride : y*img.Stride+w*4]
+		dst := dstAll[y*w*4 : (y+1)*w*4]
+		for x := 0; x < w*4; x += 4 {
+			dst[x], dst[x+1], dst[x+2], dst[x+3] = src[x+2], src[x+1], src[x], 255
+		}
 	}
 	// An IBuffer starts with length 0; the copy below reads only Length bytes.
-	if hr := comCall(buffer, 8, uint32(len(pixels))); hr < 0 {
+	if hr := comCall(buffer, 8, uint32(byteLen)); hr < 0 {
 		return 0, hresult("无法准备识别图片", hr)
 	}
 	statics, err = activationFactory("Windows.Graphics.Imaging.SoftwareBitmap", &iidSoftwareBitmapStatics)
@@ -147,6 +146,7 @@ func awaitAsync(operation uintptr) (uintptr, error) {
 	defer comRelease(info)
 	defer comCall(info, 10) // Close
 	deadline := time.Now().Add(ocrTimeout)
+	poll := time.Millisecond
 	for {
 		var status int32
 		if hr := comCall(info, 7, ptr(&status)); hr < 0 {
@@ -169,7 +169,10 @@ func awaitAsync(operation uintptr) (uintptr, error) {
 			comCall(info, 9) // Cancel
 			return 0, errors.New("文字识别超时，请缩小选区后重试")
 		}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(poll)
+		if poll < 5*time.Millisecond {
+			poll += time.Millisecond
+		}
 	}
 }
 

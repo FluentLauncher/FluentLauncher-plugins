@@ -106,23 +106,32 @@ func (a *AzureTranslator) Translate(ctx context.Context, req Request) (*RichEntr
 		return nil, err
 	}
 
-	// For single English words or short Chinese lookup terms, opportunistically enrich with bilingual dictionary.
-	if IsSingleWord(text) && (from == LangEn || from == LangAuto) && NormalizeLangCode(to) == LangZhHans {
-		if defs, examples, derr := a.LookupDictionaryPair(ctx, text, LangEn, LangZhHans); derr == nil {
-			if len(defs) > 0 {
-				entry.Definitions = defs
+	// For single English words or short Chinese lookup terms, opportunistically enrich with bilingual dictionary
+	// when the caller has enough remaining deadline budget (skipping tight inline query budgets).
+	canEnrich := true
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < 1200*time.Millisecond {
+		canEnrich = false
+	}
+	if canEnrich {
+		enrichCtx, enrichCancel := context.WithTimeout(ctx, 3*time.Second)
+		defer enrichCancel()
+		if IsSingleWord(text) && (from == LangEn || from == LangAuto) && NormalizeLangCode(to) == LangZhHans {
+			if defs, examples, derr := a.LookupDictionaryPair(enrichCtx, text, LangEn, LangZhHans); derr == nil {
+				if len(defs) > 0 {
+					entry.Definitions = defs
+				}
+				if len(examples) > 0 {
+					entry.Examples = examples
+				}
 			}
-			if len(examples) > 0 {
-				entry.Examples = examples
-			}
-		}
-	} else if ContainsChinese(text) && len([]rune(text)) <= 8 && NormalizeLangCode(to) == LangEn {
-		if defs, examples, derr := a.LookupDictionaryPair(ctx, text, LangZhHans, LangEn); derr == nil {
-			if len(defs) > 0 {
-				entry.Definitions = defs
-			}
-			if len(examples) > 0 {
-				entry.Examples = examples
+		} else if ContainsChinese(text) && len([]rune(text)) <= 8 && NormalizeLangCode(to) == LangEn {
+			if defs, examples, derr := a.LookupDictionaryPair(enrichCtx, text, LangZhHans, LangEn); derr == nil {
+				if len(defs) > 0 {
+					entry.Definitions = defs
+				}
+				if len(examples) > 0 {
+					entry.Examples = examples
+				}
 			}
 		}
 	}

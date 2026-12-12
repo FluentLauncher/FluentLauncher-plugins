@@ -92,3 +92,34 @@ func TestAIClientAnalyzePolishAndTranslate(t *testing.T) {
 		t.Fatalf("AI Translate failed: entry=%+v err=%v", trEntry, err)
 	}
 }
+
+func TestAIClientTranslateStreamSSE(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"world!\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	client := NewClient(Config{BaseURL: srv.URL, APIKey: "k", Model: "test-stream"})
+	client.HTTP = srv.Client()
+
+	var partials []string
+	entry, err := client.TranslateStream(context.Background(), translate.Request{
+		Text: "你好世界",
+		From: translate.LangZhHans,
+		To:   translate.LangEn,
+	}, func(p string) {
+		partials = append(partials, p)
+	})
+	if err != nil {
+		t.Fatalf("TranslateStream failed: %v", err)
+	}
+	if entry.Translation != "Hello world!" {
+		t.Fatalf("Translation = %q, want %q", entry.Translation, "Hello world!")
+	}
+	if len(partials) == 0 {
+		t.Fatal("expected at least one partial callback from SSE stream")
+	}
+}

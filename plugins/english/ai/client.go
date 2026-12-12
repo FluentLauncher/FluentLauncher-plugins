@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -82,6 +83,12 @@ func (c *Client) Name() string { return "ai_llm" }
 
 // Translate implements translate.Translator so AI LLM can be selected directly as a translation engine.
 func (c *Client) Translate(ctx context.Context, req translate.Request) (*translate.RichEntry, error) {
+	return c.TranslateStream(ctx, req, nil)
+}
+
+// TranslateStream translates text via OpenAI-compatible SSE streaming when onPartial is non-nil,
+// falling back transparently to non-streaming JSON responses if the endpoint ignores stream=true.
+func (c *Client) TranslateStream(ctx context.Context, req translate.Request, onPartial func(string)) (*translate.RichEntry, error) {
 	if !c.Configured() {
 		return nil, &translate.MissingCredentialsError{
 			Provider: "AI 大模型翻译",
@@ -95,7 +102,15 @@ func (c *Client) Translate(ctx context.Context, req translate.Request) (*transla
 	targetName := translate.LangLabel(to)
 	systemPrompt := fmt.Sprintf("You are a professional translator. Translate the user's text naturally and accurately into %s. Return ONLY the translated text without explanations or quotes.", targetName)
 
-	content, err := c.chat(ctx, systemPrompt, req.Text, 0.2)
+	var (
+		content string
+		err     error
+	)
+	if onPartial != nil {
+		content, err = c.chatStream(ctx, systemPrompt, req.Text, 0.2, onPartial)
+	} else {
+		content, err = c.chat(ctx, systemPrompt, req.Text, 0.2)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -145,6 +160,119 @@ func (c *Client) PolishTranslation(ctx context.Context, source, currentTranslati
 		return nil, err
 	}
 	return ParsePolishResult(c.Model, content), nil
+}
+
+func (c *Client) chatStream(ctx context.Context, systemPrompt, userPrompt string, temperature float64, onPartial func(string)) (string, error) {
+	payload, err := json.Marshal(map[string]any{
+		"model":       c.Model,
+		"temperature": temperature,
+		"stream":      true,
+		"messages": []map[string]string{
+			{"role": "system", "content": systemPrompt},
+			{"role": "user", "content": userPrompt},
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Endpoint(), bytes.NewReader(payload))
+	if err != nil {
+		return "", err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "text/event-stream, application/json")
+	if c.APIKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+c.APIKey)
+	}
+
+	client := c.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: 25 * time.Second}
+	}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return "", parseOpenAIError(resp.StatusCode, body)
+	}
+
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if !strings.Contains(ct, "text/event-stream") {
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if err != nil {
+			return "", err
+		}
+		var parsed struct {
+			Choices []struct {
+				Message struct {
+					Content string `json:"content"`
+				} `json:"message"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal(body, &parsed); err != nil {
+			return "", fmt.Errorf("解析 AI 响应失败: %w", err)
+		}
+		if len(parsed.Choices) == 0 || strings.TrimSpace(parsed.Choices[0].Message.Content) == "" {
+			return "", errors.New("AI 返回了空内容")
+		}
+		return strings.TrimSpace(parsed.Choices[0].Message.Content), nil
+	}
+
+	scanner := bufio.NewScanner(io.LimitReader(resp.Body, 2<<20))
+	scanner.Buffer(make([]byte, 0, 16*1024), 256*1024)
+	var acc strings.Builder
+	var lastEmit time.Time
+	for scanner.Scan() {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "[DONE]" {
+			break
+		}
+		var chunk struct {
+			Choices []struct {
+				Delta struct {
+					Content string `json:"content"`
+				} `json:"delta"`
+				Message struct {
+					Content string `json:"content"`
+				} `json:"message"`
+			} `json:"choices"`
+		}
+		if json.Unmarshal([]byte(data), &chunk) != nil || len(chunk.Choices) == 0 {
+			continue
+		}
+		delta := chunk.Choices[0].Delta.Content
+		if delta == "" {
+			delta = chunk.Choices[0].Message.Content
+		}
+		if delta == "" {
+			continue
+		}
+		acc.WriteString(delta)
+		if onPartial != nil && (lastEmit.IsZero() || time.Since(lastEmit) >= 120*time.Millisecond) {
+			lastEmit = time.Now()
+			onPartial(strings.TrimSpace(strings.Trim(acc.String(), `"`)))
+		}
+	}
+	if err := scanner.Err(); err != nil && acc.Len() == 0 {
+		return "", err
+	}
+	result := strings.TrimSpace(acc.String())
+	if result == "" {
+		return "", errors.New("AI 返回了空内容")
+	}
+	return result, nil
 }
 
 func (c *Client) chat(ctx context.Context, systemPrompt, userPrompt string, temperature float64) (string, error) {

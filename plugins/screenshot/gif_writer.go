@@ -43,7 +43,10 @@ type gifWriter struct {
 	w             *bufio.Writer
 	width, height int
 	prev, cur     []byte // palette indices of the last written and the incoming frame
+	prevBGRA      []byte // tight copy of previous written frame's BGRA pixels for fast row-skip
 	scratch       []byte
+	lz            *lzw.Writer
+	blocks        gifBlocks
 	pending       bytes.Buffer // descriptor + image data of the frame waiting for its delay
 	pendingAt     time.Duration
 	hasPending    bool
@@ -57,8 +60,16 @@ func newGIFWriter(w io.Writer, width, height int) (*gifWriter, error) {
 	if width <= 0 || height <= 0 || width > 0xffff || height > 0xffff {
 		return nil, errors.New("GIF 尺寸超出范围")
 	}
-	g := &gifWriter{w: bufio.NewWriterSize(w, 64<<10), width: width, height: height,
-		prev: make([]byte, width*height), cur: make([]byte, width*height)}
+	g := &gifWriter{
+		w:        bufio.NewWriterSize(w, 64<<10),
+		width:    width,
+		height:   height,
+		prev:     make([]byte, width*height),
+		cur:      make([]byte, width*height),
+		prevBGRA: make([]byte, width*height*4),
+	}
+	g.blocks.w = &g.pending
+	g.lz = lzw.NewWriter(&g.blocks, lzw.LSB, 8).(*lzw.Writer)
 	g.write([]byte("GIF89a"))
 	g.write([]byte{byte(width), byte(width >> 8), byte(height), byte(height >> 8), 0xF7, 0, 0})
 	g.write(gifPalette[:])
@@ -91,12 +102,26 @@ func (g *gifWriter) addFrame(bgra []byte, stride int, at time.Duration) error {
 		return errors.New("录制帧尺寸不匹配")
 	}
 	w, h := g.width, g.height
+	rowBytes := w * 4
+	anyRowChanged := g.frames == 0
 	for y := 0; y < h; y++ {
-		row, out, cell := bgra[y*stride:], g.cur[y*w:(y+1)*w], (y&3)*4
+		srcRow := bgra[y*stride : y*stride+rowBytes]
+		prevRawRow := g.prevBGRA[y*rowBytes : (y+1)*rowBytes]
+		out := g.cur[y*w : (y+1)*w]
+		if g.frames > 0 && bytes.Equal(srcRow, prevRawRow) {
+			copy(out, g.prev[y*w:(y+1)*w])
+			continue
+		}
+		anyRowChanged = true
+		copy(prevRawRow, srcRow)
+		cell := (y & 3) * 4
 		for x := range out {
-			t, p := cell+x&3, row[x*4:x*4+3]
+			t, p := cell+x&3, srcRow[x*4:x*4+3]
 			out[x] = gifLUT[2][t][p[0]] + gifLUT[1][t][p[1]] + gifLUT[0][t][p[2]]
 		}
+	}
+	if !anyRowChanged {
+		return nil
 	}
 	left, top, right, bottom := 0, 0, w, h
 	pixels := g.cur
@@ -144,15 +169,15 @@ func (g *gifWriter) addFrame(bgra []byte, stride int, at time.Duration) error {
 	bw, bh := right-left, bottom-top
 	g.pending.Reset()
 	g.pending.Write([]byte{0x2C, byte(left), byte(left >> 8), byte(top), byte(top >> 8), byte(bw), byte(bw >> 8), byte(bh), byte(bh >> 8), 0, 8})
-	blocks := &gifBlocks{w: &g.pending}
-	lz := lzw.NewWriter(blocks, lzw.LSB, 8)
-	if _, err := lz.Write(pixels); err != nil {
+	g.blocks.n = 0
+	g.lz.Reset(&g.blocks, lzw.LSB, 8)
+	if _, err := g.lz.Write(pixels); err != nil {
 		return g.fail(err)
 	}
-	if err := lz.Close(); err != nil {
+	if err := g.lz.Close(); err != nil {
 		return g.fail(err)
 	}
-	blocks.flush()
+	g.blocks.flush()
 	g.pending.WriteByte(0)
 	g.hasPending, g.pendingAt = true, at
 	g.frames++

@@ -106,6 +106,20 @@ func (p *pinWindow) syncWindow() {
 	invalidate(p.hwnd)
 }
 
+// moveWindow repositions the pin and its shadow without regenerating or repainting their bitmaps.
+func (p *pinWindow) moveWindow() {
+	if p.state.Hidden {
+		return
+	}
+	const swpMoveOnly = 0x0001 | 0x0004 | 0x0010 // SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+	call(user32, "SetWindowPos", p.hwnd, 0, coord(p.state.Bounds.Min.X), coord(p.state.Bounds.Min.Y), 0, 0, swpMoveOnly)
+	if p.state.Shadow && p.shadow != 0 {
+		const margin = 16
+		sb := p.state.Bounds.Inset(-margin)
+		call(user32, "SetWindowPos", p.shadow, 0, coord(sb.Min.X), coord(sb.Min.Y), 0, 0, swpMoveOnly)
+	}
+}
+
 func (p *pinWindow) syncShadow() {
 	if !p.state.Shadow || p.state.Hidden {
 		call(user32, "ShowWindow", p.shadow, 0)
@@ -197,7 +211,7 @@ func (p *pinWindow) handle(msg uint32, wparam, lparam uintptr) uintptr {
 		}
 		if p.dragging && !p.state.Locked {
 			p.state.Bounds = p.dragBounds.Add(cursorPoint().Sub(p.dragCursor))
-			p.syncWindow()
+			p.moveWindow()
 		}
 		return 0
 	case wmLButtonUp:

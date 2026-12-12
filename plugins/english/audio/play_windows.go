@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -19,8 +20,15 @@ import (
 )
 
 var (
-	winmm           = windows.NewLazySystemDLL("winmm.dll")
-	procMciSendStrW = winmm.NewProc("mciSendStringW")
+	winmm            = windows.NewLazySystemDLL("winmm.dll")
+	procMciSendStrW  = winmm.NewProc("mciSendStringW")
+	ole32            = windows.NewLazySystemDLL("ole32.dll")
+	procCoInitEx     = ole32.NewProc("CoInitializeEx")
+	procCoUninit     = ole32.NewProc("CoUninitialize")
+	procCoCreateInst = ole32.NewProc("CoCreateInstance")
+
+	clsidSpVoice = windows.GUID{Data1: 0x96749377, Data2: 0x3391, Data3: 0x11D2, Data4: [8]byte{0x9E, 0xE3, 0x00, 0xC0, 0x4F, 0x79, 0x73, 0x96}}
+	iidSpVoice   = windows.GUID{Data1: 0x6C44DF74, Data2: 0x72B9, Data3: 0x4992, Data4: [8]byte{0xA1, 0xEC, 0xEF, 0x99, 0x6E, 0x04, 0x22, 0xD4}}
 )
 
 // Player manages non-blocking pronunciation playback:
@@ -147,7 +155,10 @@ func resolveOrSynthesizeMP3(ctx context.Context, cacheDir string, req SpeakReque
 	var data []byte
 	var err error
 	if strings.HasPrefix(req.AudioURL, "http://") || strings.HasPrefix(req.AudioURL, "https://") {
-		data, err = fetchMP3(ctx, nil, req.AudioURL)
+		// Bound external AudioURL (e.g. overseas FreeDict CDN) so slow endpoints quickly fall back to fast TTS providers.
+		urlCtx, urlCancel := context.WithTimeout(ctx, 1800*time.Millisecond)
+		data, err = fetchMP3(urlCtx, nil, req.AudioURL)
+		urlCancel()
 	}
 	if len(data) == 0 && req.Text != "" {
 		for _, prov := range providers {
@@ -250,6 +261,119 @@ func mciQuery(cmd string) (string, error) {
 }
 
 func speakWithWindowsTTS(ctx context.Context, text, culturePrefix string, speed float64) error {
+	if err := speakWithSAPI(ctx, text, culturePrefix, speed); err == nil {
+		return nil
+	}
+	return speakWithPowerShellTTS(ctx, text, culturePrefix, speed)
+}
+
+func speakWithSAPI(ctx context.Context, text, culturePrefix string, speed float64) error {
+	safe := strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ").Replace(text))
+	if safe == "" {
+		return nil
+	}
+	if runes := []rune(safe); len(runes) > 400 {
+		safe = string(runes[:400])
+	}
+	rate := int((normalizeSpeed(speed) - 1.0) * 6)
+	if rate < -4 {
+		rate = -4
+	}
+	if rate > 4 {
+		rate = 4
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+
+		hrInit, _, _ := procCoInitEx.Call(0, 2) // COINIT_APARTMENTTHREADED
+		if int32(hrInit) >= 0 {
+			defer procCoUninit.Call()
+		}
+
+		var voice unsafe.Pointer
+		hr, _, _ := procCoCreateInst.Call(
+			uintptr(unsafe.Pointer(&clsidSpVoice)),
+			0,
+			23, // CLSCTX_ALL
+			uintptr(unsafe.Pointer(&iidSpVoice)),
+			uintptr(unsafe.Pointer(&voice)),
+		)
+		if int32(hr) < 0 || voice == nil {
+			errCh <- fmt.Errorf("CoCreateInstance ISpVoice failed: 0x%x", uint32(hr))
+			return
+		}
+		vtable := *(*[40]uintptr)(*(*unsafe.Pointer)(voice))
+		defer syscall.SyscallN(vtable[2], uintptr(voice)) // IUnknown::Release
+
+		// ISpVoice::SetRate (vtable slot 28)
+		_, _, _ = syscall.SyscallN(vtable[28], uintptr(voice), uintptr(int32(rate)))
+
+		// Wrap with SAPI XML lang tag when a culture prefix is specified.
+		payload := safe
+		flags := uintptr(1 | 16) // SPF_ASYNC | SPF_IS_NOT_XML
+		if langID := sapiLangID(culturePrefix); langID != "" {
+			escaped := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(safe)
+			payload = fmt.Sprintf(`<lang langid="%s">%s</lang>`, langID, escaped)
+			flags = uintptr(1 | 8) // SPF_ASYNC | SPF_IS_XML
+		}
+		textPtr, err := windows.UTF16PtrFromString(payload)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		// ISpVoice::Speak (vtable slot 20)
+		hrSpeak, _, _ := syscall.SyscallN(vtable[20], uintptr(voice), uintptr(unsafe.Pointer(textPtr)), flags, 0)
+		if int32(hrSpeak) < 0 {
+			errCh <- fmt.Errorf("ISpVoice::Speak failed: 0x%x", uint32(hrSpeak))
+			return
+		}
+		// Poll WaitUntilDone (vtable slot 32) in 80ms slices so cancellation stops audio immediately.
+		for {
+			if ctx.Err() != nil {
+				// SPF_ASYNC | SPF_PURGEBEFORESPEAK stops playback immediately.
+				_, _, _ = syscall.SyscallN(vtable[20], uintptr(voice), 0, 1|2, 0)
+				errCh <- ctx.Err()
+				return
+			}
+			hrWait, _, _ := syscall.SyscallN(vtable[32], uintptr(voice), 80)
+			if hrWait == 0 { // S_OK: playback finished
+				errCh <- nil
+				return
+			}
+		}
+	}()
+
+	return <-errCh
+}
+
+func sapiLangID(culturePrefix string) string {
+	low := strings.ToLower(strings.TrimSpace(culturePrefix))
+	switch {
+	case strings.HasPrefix(low, "zh"):
+		return "804"
+	case strings.HasPrefix(low, "en-gb"):
+		return "809"
+	case strings.HasPrefix(low, "en"):
+		return "409"
+	case strings.HasPrefix(low, "ja"):
+		return "411"
+	case strings.HasPrefix(low, "ko"):
+		return "412"
+	case strings.HasPrefix(low, "fr"):
+		return "40c"
+	case strings.HasPrefix(low, "de"):
+		return "407"
+	case strings.HasPrefix(low, "es"):
+		return "40a"
+	default:
+		return ""
+	}
+}
+
+func speakWithPowerShellTTS(ctx context.Context, text, culturePrefix string, speed float64) error {
 	safe := strings.ReplaceAll(text, "\r", " ")
 	safe = strings.ReplaceAll(safe, "\n", " ")
 	if runes := []rune(safe); len(runes) > 400 {

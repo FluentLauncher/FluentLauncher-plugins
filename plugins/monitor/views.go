@@ -47,6 +47,19 @@ func (v *viewManager) hasSessions() bool {
 	return len(v.sessions) > 0
 }
 
+func (v *viewManager) syncDesktopViewFlagsLocked() {
+	hasViews := len(v.sessions) > 0
+	wantsProcs := false
+	for _, s := range v.sessions {
+		if s.viewID == viewIDDashboard && s.activeTab == tabProcesses {
+			wantsProcs = true
+			break
+		}
+	}
+	v.handler.desktop.SetHasViews(hasViews)
+	v.handler.desktop.SetWantsProcs(wantsProcs)
+}
+
 func (v *viewManager) open(req pluginsdk.ViewOpenRequest) pluginsdk.ViewModel {
 	viewID := req.ViewID
 	if viewID == "" {
@@ -68,20 +81,19 @@ func (v *viewManager) open(req pluginsdk.ViewOpenRequest) pluginsdk.ViewModel {
 	}
 	v.mu.Lock()
 	v.sessions[req.SessionID] = sess
+	v.syncDesktopViewFlagsLocked()
 	v.mu.Unlock()
-	v.handler.desktop.SetHasViews(true)
 
 	cfg := v.handler.getConfig()
-	snap, _, _, _ := v.handler.collector.Latest(cfg, viewID == viewIDDashboard)
+	snap, _, _, _ := v.handler.collector.Latest(cfg, viewID == viewIDDashboard && tab == tabProcesses)
 	return v.buildModel(sess, cfg, snap)
 }
 
 func (v *viewManager) close(sessionID string) {
 	v.mu.Lock()
 	delete(v.sessions, sessionID)
-	remaining := len(v.sessions)
+	v.syncDesktopViewFlagsLocked()
 	v.mu.Unlock()
-	v.handler.desktop.SetHasViews(remaining > 0)
 }
 
 func (v *viewManager) handleEvent(ctx context.Context, event pluginsdk.ViewEvent) (pluginsdk.ViewEventResult, error) {
@@ -94,6 +106,7 @@ func (v *viewManager) handleEvent(ctx context.Context, event pluginsdk.ViewEvent
 	switch event.Type {
 	case pluginsdk.ViewEventTab:
 		sess.activeTab = event.TargetID
+		v.syncDesktopViewFlagsLocked()
 	case pluginsdk.ViewEventChange:
 		v.mu.Unlock()
 		v.handleSettingsChange(ctx, event.TargetID, event.Value)

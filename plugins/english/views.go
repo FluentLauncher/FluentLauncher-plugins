@@ -2445,7 +2445,33 @@ func (p *englishPlugin) startAsyncTranslate(s *viewSessionState, cfg Config, imm
 				entry = &c
 				return
 			}
-			entry, err = tr.Translate(ctx, req)
+			if streamer, ok := tr.(interface {
+				TranslateStream(context.Context, translate.Request, func(string)) (*translate.RichEntry, error)
+			}); ok && !compare {
+				entry, err = streamer.TranslateStream(ctx, req, func(partial string) {
+					if partial == "" || ctx.Err() != nil {
+						return
+					}
+					s.mu.Lock()
+					if s.closed || strings.TrimSpace(s.transInput) != text {
+						s.mu.Unlock()
+						return
+					}
+					s.transResult = &translate.RichEntry{
+						Query:        text,
+						IsSentence:   !translate.IsSingleWord(text),
+						DetectedLang: from,
+						TargetLang:   to,
+						Translation:  partial,
+						Source:       "AI 翻译（生成中…）",
+					}
+					s.transErr = ""
+					s.mu.Unlock()
+					p.pushSessionView(s, cfg)
+				})
+			} else {
+				entry, err = tr.Translate(ctx, req)
+			}
 		}()
 
 		if compare && cmpTr != nil {

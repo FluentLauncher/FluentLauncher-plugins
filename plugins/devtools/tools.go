@@ -13,8 +13,37 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
+
+var (
+	b64URLReplacer = strings.NewReplacer("-", "+", "_", "/")
+
+	regexCacheMu  sync.Mutex
+	regexCachePat string
+	regexCacheRe  *regexp.Regexp
+)
+
+func compileCachedRegex(pattern string) (*regexp.Regexp, error) {
+	regexCacheMu.Lock()
+	if regexCacheRe != nil && regexCachePat == pattern {
+		re := regexCacheRe
+		regexCacheMu.Unlock()
+		return re, nil
+	}
+	regexCacheMu.Unlock()
+
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, err
+	}
+	regexCacheMu.Lock()
+	regexCachePat = pattern
+	regexCacheRe = re
+	regexCacheMu.Unlock()
+	return re, nil
+}
 
 const (
 	maxInput  = 8000
@@ -29,8 +58,8 @@ type toolOutput struct {
 
 func run(keyword, input string) []toolOutput {
 	text := strings.TrimSpace(input)
-	if len([]rune(text)) > maxInput {
-		return []toolOutput{{Title: "输入过长", Subtitle: fmt.Sprintf("最多 %d 个字符，当前 %d 个", maxInput, len([]rune(text)))}}
+	if runeCount := utf8.RuneCountInString(text); runeCount > maxInput {
+		return []toolOutput{{Title: "输入过长", Subtitle: fmt.Sprintf("最多 %d 个字符，当前 %d 个", maxInput, runeCount)}}
 	}
 	switch strings.ToLower(keyword) {
 	case "color":
@@ -57,13 +86,13 @@ func regexTool(text string) []toolOutput {
 	if !found || strings.TrimSpace(target) == "" {
 		return []toolOutput{{Title: "用法", Subtitle: "regex <正则> <文本>，例如 regex \\d+ abc123"}}
 	}
-	re, err := regexp.Compile(pattern)
+	re, err := compileCachedRegex(pattern)
 	if err != nil {
 		return []toolOutput{{Title: "正则无效", Subtitle: err.Error()}}
 	}
-	matches := re.FindAllStringIndex(target, -1)
+	matches := re.FindAllStringSubmatchIndex(target, -1)
 	if len(matches) == 0 {
-		return []toolOutput{{Title: "无匹配", Subtitle: fmt.Sprintf("%d 个字符里没有匹配 %s", len([]rune(target)), pattern)}}
+		return []toolOutput{{Title: "无匹配", Subtitle: fmt.Sprintf("%d 个字符里没有匹配 %s", utf8.RuneCountInString(target), pattern)}}
 	}
 	list := make([]string, 0, len(matches))
 	for _, m := range matches {
@@ -74,7 +103,7 @@ func regexTool(text string) []toolOutput {
 		joined = joined[:maxOutput] + "…"
 	}
 	outs := []toolOutput{output(fmt.Sprintf("匹配 %d 处", len(matches)), "Go RE2 语法 · 回车复制全部匹配（| 分隔）", joined)}
-	first := re.FindStringSubmatchIndex(target)
+	first := matches[0]
 	if len(first) > 2 {
 		groups := make([]string, 0, len(first)/2-1)
 		for i := 1; i*2+1 < len(first); i++ {
@@ -142,12 +171,64 @@ func jsonKind(value any) string {
 // cleanJSON removes // and /* */ comments and trailing commas outside
 // strings, matching the C# parser's relaxed options.
 func cleanJSON(text string) string {
-	var out strings.Builder
-	inString, escaped := false, false
-	for i := 0; i < len(text); i++ {
-		ch := text[i]
-		if inString {
+	hasComment := strings.Contains(text, "//") || strings.Contains(text, "/*")
+	hasComma := strings.IndexByte(text, ',') >= 0
+	if !hasComment && !hasComma {
+		return text
+	}
+	cleaned := text
+	if hasComment {
+		var out strings.Builder
+		out.Grow(len(text))
+		inString, escaped := false, false
+		for i := 0; i < len(text); i++ {
+			ch := text[i]
+			if inString {
+				out.WriteByte(ch)
+				if escaped {
+					escaped = false
+				} else if ch == '\\' {
+					escaped = true
+				} else if ch == '"' {
+					inString = false
+				}
+				continue
+			}
+			if ch == '"' {
+				inString = true
+				out.WriteByte(ch)
+				continue
+			}
+			if ch == '/' && i+1 < len(text) {
+				if text[i+1] == '/' {
+					for i < len(text) && text[i] != '\n' {
+						i++
+					}
+					continue
+				}
+				if text[i+1] == '*' {
+					i += 2
+					for i+1 < len(text) && !(text[i] == '*' && text[i+1] == '/') {
+						i++
+					}
+					i++
+					continue
+				}
+			}
 			out.WriteByte(ch)
+		}
+		cleaned = out.String()
+	}
+	if !hasComma {
+		return cleaned
+	}
+	var result strings.Builder
+	result.Grow(len(cleaned))
+	inString, escaped := false, false
+	for i := 0; i < len(cleaned); i++ {
+		ch := cleaned[i]
+		if inString {
+			result.WriteByte(ch)
 			if escaped {
 				escaped = false
 			} else if ch == '\\' {
@@ -159,31 +240,10 @@ func cleanJSON(text string) string {
 		}
 		if ch == '"' {
 			inString = true
-			out.WriteByte(ch)
+			result.WriteByte(ch)
 			continue
 		}
-		if ch == '/' && i+1 < len(text) {
-			if text[i+1] == '/' {
-				for i < len(text) && text[i] != '\n' {
-					i++
-				}
-				continue
-			}
-			if text[i+1] == '*' {
-				i += 2
-				for i+1 < len(text) && !(text[i] == '*' && text[i+1] == '/') {
-					i++
-				}
-				i++
-				continue
-			}
-		}
-		out.WriteByte(ch)
-	}
-	cleaned := out.String()
-	var result strings.Builder
-	for i := 0; i < len(cleaned); i++ {
-		if cleaned[i] == ',' {
+		if ch == ',' {
 			j := i + 1
 			for j < len(cleaned) && (cleaned[j] == ' ' || cleaned[j] == '\t' || cleaned[j] == '\r' || cleaned[j] == '\n') {
 				j++
@@ -192,7 +252,7 @@ func cleanJSON(text string) string {
 				continue
 			}
 		}
-		result.WriteByte(cleaned[i])
+		result.WriteByte(ch)
 	}
 	return result.String()
 }
@@ -210,7 +270,7 @@ func base64Tool(text string) []toolOutput {
 }
 
 func decodeBase64(text string) (string, bool) {
-	candidate := strings.NewReplacer("-", "+", "_", "/").Replace(text)
+	candidate := b64URLReplacer.Replace(text)
 	if remainder := len(candidate) % 4; remainder != 0 {
 		candidate += strings.Repeat("=", 4-remainder)
 	}

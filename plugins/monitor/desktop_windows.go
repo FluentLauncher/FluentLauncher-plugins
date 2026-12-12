@@ -80,6 +80,7 @@ type desktopUI struct {
 
 	activeFlag   atomic.Bool
 	hasViews     atomic.Bool
+	wantsProcs   atomic.Bool
 	sampling     atomic.Bool
 	watchRunning bool
 }
@@ -122,6 +123,10 @@ func (d *desktopUI) HasActivity() bool {
 
 func (d *desktopUI) SetHasViews(v bool) {
 	d.hasViews.Store(v)
+}
+
+func (d *desktopUI) SetWantsProcs(v bool) {
+	d.wantsProcs.Store(v)
 }
 
 func (d *desktopUI) SetLang(lang langCode) {
@@ -372,7 +377,7 @@ func (d *desktopUI) onTimerTick() {
 	wantFloat := d.cfg.ShowFloat
 	wantTaskbar := d.cfg.ShowTaskbar
 	wantViews := d.hasViews.Load()
-	wantProcs := wantViews || (d.flyoutVisible && d.cfg.FlyoutShowProcs)
+	wantProcs := d.wantsProcs.Load() || (d.flyoutVisible && d.cfg.FlyoutShowProcs)
 	if !wantFloat && !wantTaskbar && !wantViews {
 		d.hideWidget(d.floatHwnd)
 		d.hideTaskbar()

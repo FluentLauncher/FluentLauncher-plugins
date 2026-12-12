@@ -6,7 +6,6 @@ import (
 	"log"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/FluentLauncher/FluentLauncher-plugins/sdk"
 )
@@ -31,12 +30,20 @@ func (handler) Query(ctx context.Context, query pluginsdk.Query) ([]pluginsdk.Re
 	}
 	results := make([]pluginsdk.Result, 0, len(items))
 	for i, it := range items {
+		title := it.title
+		if title == "" {
+			title = clipTitle(it.Text)
+		}
+		preview := it.preview
+		if preview == "" {
+			preview = clipPreview(it.Text)
+		}
 		results = append(results, pluginsdk.Result{
 			ID:          strconv.Itoa(i),
-			Title:       clipTitle(it.Text),
-			Subtitle:    fmt.Sprintf("%d 字符 · %s", utf8.RuneCountInString(it.Text), it.At.Format("15:04")),
+			Title:       title,
+			Subtitle:    fmt.Sprintf("%d 字符 · %s", it.runeCount, it.At.Format("15:04")),
 			Actions:     []pluginsdk.Action{{ID: "copy", Title: "复制文本", Kind: pluginsdk.KindCopyText, Value: it.Text}},
-			PreviewText: it.Text,
+			PreviewText: preview,
 		})
 	}
 	if len(results) == 0 && query.Text == "" {
@@ -57,9 +64,15 @@ func clipTitle(text string) string {
 		text = text[:i]
 	}
 	text = strings.TrimSpace(text)
-	runes := []rune(text)
-	if len(runes) > 80 {
-		return string(runes[:80]) + "…"
+	if len(text) <= 80 {
+		return text
+	}
+	n := 0
+	for i := range text {
+		if n == 80 {
+			return text[:i] + "…"
+		}
+		n++
 	}
 	return text
 }

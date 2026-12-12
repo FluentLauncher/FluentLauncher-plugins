@@ -5,15 +5,23 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // maxItems 是历史条数上限，超过后丢弃最旧的。
-const maxItems = 50
+const (
+	maxItems        = 50
+	maxPreviewRunes = 4000
+)
 
-// item 是一条剪贴板历史：文本与复制时间。
+// item 是一条剪贴板历史：文本与复制时间，同时缓存预处理好的检索与展示字段。
 type item struct {
-	Text string
-	At   time.Time
+	Text      string
+	At        time.Time
+	lower     string
+	title     string
+	preview   string
+	runeCount int
 }
 
 // store 是按时间排序的历史，队首最新。所有方法并发安全。
@@ -39,14 +47,25 @@ func (s *store) Add(text string) {
 			if i == 0 {
 				return
 			}
-			s.items = append(s.items[:i], s.items[i+1:]...)
-			break
+			it.At = now
+			copy(s.items[1:i+1], s.items[0:i])
+			s.items[0] = it
+			return
 		}
 	}
-	s.items = append([]item{{Text: text, At: now}}, s.items...)
-	if len(s.items) > maxItems {
-		s.items = s.items[:maxItems]
+	entry := item{
+		Text:      text,
+		At:        now,
+		lower:     strings.ToLower(text),
+		title:     clipTitle(text),
+		preview:   clipPreview(text),
+		runeCount: utf8.RuneCountInString(text),
 	}
+	if len(s.items) < maxItems {
+		s.items = append(s.items, item{})
+	}
+	copy(s.items[1:], s.items[:len(s.items)-1])
+	s.items[0] = entry
 }
 
 // Snapshot 返回最新在前的历史副本；filter 非空时只保留大小写不敏感包含它的条目。
@@ -56,9 +75,23 @@ func (s *store) Snapshot(filter string) []item {
 	filter = strings.ToLower(filter)
 	out := make([]item, 0, len(s.items))
 	for _, it := range s.items {
-		if filter == "" || strings.Contains(strings.ToLower(it.Text), filter) {
+		if filter == "" || strings.Contains(it.lower, filter) {
 			out = append(out, it)
 		}
 	}
 	return out
+}
+
+func clipPreview(text string) string {
+	if len(text) <= maxPreviewRunes {
+		return text
+	}
+	n := 0
+	for i := range text {
+		if n == maxPreviewRunes {
+			return text[:i] + "…"
+		}
+		n++
+	}
+	return text
 }

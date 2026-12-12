@@ -111,6 +111,7 @@ func TestTrafficStorePersistenceAndDayRollover(t *testing.T) {
 	// Next day resets daily counters cleanly.
 	day2 := day1.Add(24 * time.Hour)
 	td, tu, _, _ = ts2.Add(300, 50, day2)
+	ts2.Flush()
 	if td != 300 || tu != 50 {
 		t.Fatalf("expected day rollover 300/50, got %d/%d", td, tu)
 	}

@@ -193,26 +193,30 @@ func effectiveOpacity(t pluginsdk.Theme, cfg Config) float64 {
 	return clampFloat(cfg.Opacity, 0.15, 1.0)
 }
 
-// applyWindowMaterial applies Windows 11 Acrylic blur or clears backdrop to match host theme.
+// applyWindowMaterial applies Windows 11 Acrylic blur with hardware-rounded DWM corners,
+// or disables backdrop and clears any GDI window region so UpdateLayeredWindow renders
+// smooth per-pixel anti-aliased rounded corners without 1-bit HRGN staircase clipping.
 func applyWindowMaterial(hwnd uintptr, w, h, radius int, t pluginsdk.Theme, cfg Config) string {
 	if hwnd == 0 {
 		return "none"
 	}
+	const (
+		dwmwaUseImmersiveDarkMode   = 20
+		dwmwaWindowCornerPreference = 33
+		dwmwaBorderColor            = 34
+		dwmwcpDoNotRound            = 1
+		dwmwcpRound                 = 2
+		dwmColorNone                = 0xFFFFFFFE
+	)
 	dark := uint32(0)
 	if t.Dark {
 		dark = 1
 	}
-	call(dwmapiMod, "DwmSetWindowAttribute", hwnd, 20, uintptr(unsafe.Pointer(&dark)), 4)
+	call(dwmapiMod, "DwmSetWindowAttribute", hwnd, dwmwaUseImmersiveDarkMode, uintptr(unsafe.Pointer(&dark)), 4)
 
-	// Set rounded clip region so Acrylic blur respects the card's exact rounded corners.
-	if w > 0 && h > 0 {
-		rgn := call(gdi32Mod, "CreateRoundRectRgn", 0, 0, uintptr(w+1), uintptr(h+1), uintptr(radius*2), uintptr(radius*2))
-		if rgn != 0 {
-			if call(user32Mod, "SetWindowRgn", hwnd, rgn, 0) == 0 {
-				call(gdi32Mod, "DeleteObject", rgn)
-			}
-		}
-	}
+	// Clear any GDI clip region: 1-bit HRGN disables Win11 DWM corner rounding on Acrylic
+	// and causes jagged edges on non-Acrylic UpdateLayeredWindow cards.
+	call(user32Mod, "SetWindowRgn", hwnd, 0, 0)
 
 	policy := struct{ State, Flags, Gradient, Animation uint32 }{}
 	attr := struct {
@@ -222,13 +226,18 @@ func applyWindowMaterial(hwnd uintptr, w, h, radius int, t pluginsdk.Theme, cfg 
 	}{19, unsafe.Pointer(&policy), unsafe.Sizeof(policy)}
 
 	proc := user32Mod.NewProc("SetWindowCompositionAttribute")
-	if proc.Find() != nil {
-		return "none"
+	hasSWCA := proc.Find() == nil
+	if hasSWCA {
+		// Reset previous composition attribute first.
+		_, _, _ = syscall.SyscallN(proc.Addr(), hwnd, uintptr(unsafe.Pointer(&attr)))
 	}
-	// Reset first.
-	_, _, _ = syscall.SyscallN(proc.Addr(), hwnd, uintptr(unsafe.Pointer(&attr)))
 
-	if cfg.FollowHostTheme && t.Backdrop == "acrylic" {
+	if cfg.FollowHostTheme && t.Backdrop == "acrylic" && hasSWCA {
+		corner := uint32(dwmwcpRound)
+		call(dwmapiMod, "DwmSetWindowAttribute", hwnd, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&corner)), 4)
+		borderNone := uint32(dwmColorNone)
+		call(dwmapiMod, "DwmSetWindowAttribute", hwnd, dwmwaBorderColor, uintptr(unsafe.Pointer(&borderNone)), 4)
+
 		op := effectiveOpacity(t, cfg)
 		alphaByte := uint32(max(12, int(op*255+0.5)))
 		policy.State = 4 // ACCENT_ENABLE_ACRYLICBLURBEHIND
@@ -238,6 +247,10 @@ func applyWindowMaterial(hwnd uintptr, w, h, radius int, t pluginsdk.Theme, cfg 
 			return "acrylic"
 		}
 	}
+
+	// Non-acrylic layered windows paint their own anti-aliased rounded corners via per-pixel alpha.
+	noRound := uint32(dwmwcpDoNotRound)
+	call(dwmapiMod, "DwmSetWindowAttribute", hwnd, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&noRound)), 4)
 	return "none"
 }
 

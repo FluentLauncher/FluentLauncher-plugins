@@ -210,6 +210,8 @@ func renderFloatSurface(surf *layeredSurface, cfg Config, t pluginsdk.Theme, mat
 	}
 	fillAlpha := uint8(clampFloat(effectiveOpacity(t, cfg)*255.0, 28, 255))
 	if material == "acrylic" {
+		// Match Windows 11 native DWMWCP_ROUND (8 DIP) so border aligns seamlessly with hardware-rounded Acrylic.
+		radius = float64(dip(8, scale))
 		fillAlpha = 28
 	}
 	borderAlpha := uint8(135)
@@ -859,6 +861,8 @@ func renderFlyoutSurface(surf *layeredSurface, cfg Config, t pluginsdk.Theme, ma
 	radius := float64(dip(int(max(8, t.Radius)), scale))
 	fillAlpha := uint8(clampFloat(effectiveOpacity(t, cfg)*255.0, 195, 245))
 	if material == "acrylic" {
+		// Match Windows 11 native DWMWCP_ROUND (8 DIP) so border aligns seamlessly with hardware-rounded Acrylic.
+		radius = float64(dip(8, scale))
 		fillAlpha = 36
 	}
 	borderAlpha := uint8(150)

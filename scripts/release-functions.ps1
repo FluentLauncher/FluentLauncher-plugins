@@ -46,8 +46,8 @@ function Get-ChangedPluginIDs {
     foreach ($rawPath in $ChangedFiles) {
         $path = ($rawPath -replace '\\', '/').Trim()
         if (-not $path) { continue }
-        # Shared SDK or root Go module updates affect every plugin binary.
-        if ($path -like 'sdk/*' -or $path -eq 'go.mod' -or $path -eq 'go.sum') {
+        # Shared SDK code or root Go module updates affect every plugin binary.
+        if ($path -cmatch '^sdk/.+(\.go|go\.mod|go\.sum)$' -or $path -eq 'go.mod' -or $path -eq 'go.sum') {
             foreach ($id in $PluginIDs) { [void]$affected.Add($id) }
             break
         }

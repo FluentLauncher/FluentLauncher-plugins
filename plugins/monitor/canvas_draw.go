@@ -127,6 +127,9 @@ func (c *bgraCanvas) fillRoundedPlate(x, y, w, h int, radius float64, topRGB uin
 	innerRight := min(maxX, x+w-edgeMargin)
 	hasFastInterior := innerLeft < innerRight && innerTop < innerBot
 
+	// 4x4 supersampling offsets for crisp, jag-free rounded corner anti-aliasing.
+	subOffsets := [4]float64{0.125, 0.375, 0.625, 0.875}
+
 	for py := minY; py < maxY; py++ {
 		rgb := topRGB
 		if bottomRGB != nil {
@@ -144,22 +147,37 @@ func (c *bgraCanvas) fillRoundedPlate(x, y, w, h int, radius float64, topRGB uin
 			}
 			fx := float64(px) + 0.5
 			d := sdRoundedRect(fx, fy, x0, y0, x1, y1, radius)
-			if d > 0.75 {
+			if d > 1.25 {
 				continue
 			}
-			cov := clampFloat(0.5-d, 0, 1)
-			if fillAlpha > 0 && cov > 0 {
-				a := uint8(float64(fillAlpha)*cov + 0.5)
+			if d < -2.25 {
+				if fillAlpha > 0 {
+					c.blendPixel(px, py, fr, fg, fb, fillAlpha)
+				}
+				continue
+			}
+			// Near the rounded perimeter or border ring: compute exact 4x4 subpixel coverage.
+			var covHits, ringHits int
+			pxF, pyF := float64(px), float64(py)
+			for _, sy := range subOffsets {
+				sfy := pyF + sy
+				for _, sx := range subOffsets {
+					sd := sdRoundedRect(pxF+sx, sfy, x0, y0, x1, y1, radius)
+					if sd <= 0 {
+						covHits++
+						if sd > -1.0 {
+							ringHits++
+						}
+					}
+				}
+			}
+			if fillAlpha > 0 && covHits > 0 {
+				a := uint8((int(fillAlpha)*covHits + 8) / 16)
 				c.blendPixel(px, py, fr, fg, fb, a)
 			}
-			if borderAlpha > 0 {
-				// 1.1px inner ring around edge (-1.1..0)
-				innerCov := clampFloat(0.5-(d+1.1), 0, 1)
-				ring := cov - innerCov
-				if ring > 0 {
-					ba := uint8(float64(borderAlpha)*ring + 0.5)
-					c.blendPixel(px, py, br, bg, bb, ba)
-				}
+			if borderAlpha > 0 && ringHits > 0 {
+				ba := uint8((int(borderAlpha)*ringHits + 8) / 16)
+				c.blendPixel(px, py, br, bg, bb, ba)
 			}
 		}
 	}

@@ -17,6 +17,8 @@ type trafficRecord struct {
 // TrafficStore tracks cumulative daily and session network traffic.
 type TrafficStore struct {
 	mu          sync.Mutex
+	writeMu     sync.Mutex
+	wg          sync.WaitGroup
 	dir         string
 	record      trafficRecord
 	sessionDown uint64
@@ -78,13 +80,19 @@ func (t *TrafficStore) Add(downDelta, upDelta uint64, now time.Time) (todayDown,
 		t.lastSave = now
 		t.dirty = false
 		if dir != "" {
-			go writeTrafficFile(dir, rec)
+			t.wg.Add(1)
+			go func() {
+				defer t.wg.Done()
+				t.writeFile(dir, rec)
+			}()
 		}
 	}
 	return t.record.DownBytes, t.record.UpBytes, t.sessionDown, t.sessionUp
 }
 
-func writeTrafficFile(dir string, rec trafficRecord) {
+func (t *TrafficStore) writeFile(dir string, rec trafficRecord) {
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
 	_ = os.MkdirAll(dir, 0755)
 	data, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
@@ -98,17 +106,27 @@ func writeTrafficFile(dir string, rec trafficRecord) {
 }
 
 func (t *TrafficStore) Flush() {
+	// Wait for any in-flight background writes so callers/tests can safely inspect or clean up dir.
+	t.wg.Wait()
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.dirty {
-		t.saveLocked(time.Now())
+	dirty := t.dirty
+	dir := t.dir
+	rec := t.record
+	if dirty {
+		t.lastSave = time.Now()
+		t.dirty = false
+	}
+	t.mu.Unlock()
+	if dirty && dir != "" {
+		t.writeFile(dir, rec)
 	}
 }
 
 func (t *TrafficStore) SetDir(dir string, now time.Time) {
+	t.wg.Wait()
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if dir == "" || dir == t.dir {
+		t.mu.Unlock()
 		return
 	}
 	t.dir = dir
@@ -116,24 +134,9 @@ func (t *TrafficStore) SetDir(dir string, now time.Time) {
 	t.load(now)
 	t.record.DownBytes += prevDown
 	t.record.UpBytes += prevUp
-	t.dirty = true
-	t.saveLocked(now)
-}
-
-func (t *TrafficStore) saveLocked(now time.Time) {
-	if t.dir == "" {
-		return
-	}
-	_ = os.MkdirAll(t.dir, 0755)
-	data, err := json.MarshalIndent(t.record, "", "  ")
-	if err != nil {
-		return
-	}
-	tmp := filepath.Join(t.dir, "traffic.json.tmp")
-	dst := filepath.Join(t.dir, "traffic.json")
-	if err := os.WriteFile(tmp, data, 0600); err == nil {
-		_ = os.Rename(tmp, dst)
-		t.lastSave = now
-		t.dirty = false
-	}
+	rec := t.record
+	t.lastSave = now
+	t.dirty = false
+	t.mu.Unlock()
+	t.writeFile(dir, rec)
 }

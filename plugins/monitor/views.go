@@ -23,6 +23,7 @@ const (
 
 type viewSession struct {
 	sessionID string
+	viewID    string
 	activeTab string
 	sortBy    string // "cpu" or "mem"
 }
@@ -47,12 +48,21 @@ func (v *viewManager) hasSessions() bool {
 }
 
 func (v *viewManager) open(req pluginsdk.ViewOpenRequest) pluginsdk.ViewModel {
+	viewID := req.ViewID
+	if viewID == "" {
+		viewID = viewIDDashboard
+	}
 	tab := req.Params["tab"]
 	if tab == "" {
-		tab = tabOverview
+		if viewID == viewIDSettings {
+			tab = stabFloat
+		} else {
+			tab = tabOverview
+		}
 	}
 	sess := &viewSession{
 		sessionID: req.SessionID,
+		viewID:    viewID,
 		activeTab: tab,
 		sortBy:    "cpu",
 	}
@@ -62,7 +72,7 @@ func (v *viewManager) open(req pluginsdk.ViewOpenRequest) pluginsdk.ViewModel {
 	v.handler.desktop.SetHasViews(true)
 
 	cfg := v.handler.getConfig()
-	snap, _, _, _ := v.handler.collector.Latest(cfg, true)
+	snap, _, _, _ := v.handler.collector.Latest(cfg, viewID == viewIDDashboard)
 	return v.buildModel(sess, cfg, snap)
 }
 
@@ -84,8 +94,20 @@ func (v *viewManager) handleEvent(ctx context.Context, event pluginsdk.ViewEvent
 	switch event.Type {
 	case pluginsdk.ViewEventTab:
 		sess.activeTab = event.TargetID
+	case pluginsdk.ViewEventChange:
+		v.mu.Unlock()
+		v.handleSettingsChange(ctx, event.TargetID, event.Value)
+		return v.renderSession(event.SessionID), nil
 	case pluginsdk.ViewEventAction:
 		switch event.TargetID {
+		case "reset-colors":
+			v.mu.Unlock()
+			v.resetColors()
+			return v.renderSession(event.SessionID), nil
+		case "reset-all":
+			v.mu.Unlock()
+			v.resetAllDefaults()
+			return v.renderSession(event.SessionID), nil
 		case "sort-cpu":
 			sess.sortBy = "cpu"
 		case "sort-mem":
@@ -182,6 +204,11 @@ func (v *viewManager) pushUpdates(snap Snapshot) {
 
 	cfg := v.handler.getConfig()
 	for i := range list {
+		// Only push 1s live updates to the Dashboard (and Hardware tab of settings)
+		// so interactive sliders/inputs in settings never get clobbered mid-drag.
+		if list[i].viewID == viewIDSettings && list[i].activeTab != stabHardware {
+			continue
+		}
 		vm := v.buildModel(&list[i], cfg, snap)
 		go func(sid string, model pluginsdk.ViewModel) {
 			ctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
@@ -196,6 +223,9 @@ func (v *viewManager) pushUpdates(snap Snapshot) {
 }
 
 func (v *viewManager) buildModel(sess *viewSession, cfg Config, snap Snapshot) pluginsdk.ViewModel {
+	if sess.viewID == viewIDSettings {
+		return v.buildSettingsModel(sess, cfg, snap)
+	}
 	lang := v.handler.getLang()
 	str := getStrings(lang)
 	floatLabel := str.BtnShowFloat

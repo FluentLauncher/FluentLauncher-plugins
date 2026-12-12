@@ -181,6 +181,23 @@ func (h *monitorHandler) persistSetting(key string, value any) {
 	}
 }
 
+func (h *monitorHandler) applyConfigUpdates(cfg Config, updates map[string]any) {
+	h.mu.Lock()
+	h.cfg = cfg
+	host := h.host
+	h.mu.Unlock()
+	h.desktop.ApplyConfig(cfg)
+	if host != nil && host.Supports("settings.set", 1) && len(updates) > 0 {
+		go func() {
+			for k, val := range updates {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_ = host.Call(ctx, "settings.set", map[string]any{"key": k, "value": val}, nil)
+				cancel()
+			}
+		}()
+	}
+}
+
 func (h *monitorHandler) toggleBoolSetting(key string) bool {
 	cfg := h.getConfig()
 	var next bool

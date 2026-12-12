@@ -188,3 +188,86 @@ func TestParseLocaleAndHexColor(t *testing.T) {
 	}
 }
 
+func TestDynamicSettingsViewTabsConditionalAndEvents(t *testing.T) {
+	h := newMonitorHandler()
+	defer h.Close()
+
+	// Start with widgets hidden during unit test; switch language to English to verify i18n.
+	cfg := DefaultConfig()
+	cfg.ShowFloat = false
+	cfg.ShowTaskbar = false
+	h.mu.Lock()
+	h.cfg = cfg
+	h.lang = langEn
+	h.mu.Unlock()
+	h.desktop.ApplyConfig(cfg)
+
+	vm, err := h.OpenView(context.Background(), pluginsdk.ViewOpenRequest{SessionID: "sv1", ViewID: viewIDSettings})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vm.ViewID != viewIDSettings || len(vm.Tabs) != 4 || vm.Tabs[0].Title != "Floating" {
+		t.Fatalf("unexpected settings view: id=%q tabs=%+v", vm.ViewID, vm.Tabs)
+	}
+	// Conditional visibility: when showFloat is false, only the master switch is rendered.
+	if len(vm.Blocks) != 1 {
+		t.Fatalf("expected 1 block when showFloat=false, got %d", len(vm.Blocks))
+	}
+
+	// Switch to Taskbar tab and enable taskbar -> reveals grid with chips & sliders.
+	res, err := h.HandleViewEvent(context.Background(), pluginsdk.ViewEvent{
+		SessionID: "sv1", ViewID: viewIDSettings, Type: pluginsdk.ViewEventTab, TargetID: stabTaskbar,
+	})
+	if err != nil || res.View == nil || len(res.View.Blocks) != 1 {
+		t.Fatalf("expected collapsed taskbar tab before enabling, got %+v err=%v", res, err)
+	}
+	res, err = h.HandleViewEvent(context.Background(), pluginsdk.ViewEvent{
+		SessionID: "sv1", ViewID: viewIDSettings, Type: pluginsdk.ViewEventChange, TargetID: "showTaskbar", Value: "true",
+	})
+	if err != nil || res.View == nil || len(res.View.Blocks) != 2 {
+		t.Fatalf("expected expanded taskbar grid after enabling, got %+v err=%v", res, err)
+	}
+
+	// Change taskbar items via chips to net-only, and adjust gap slider to 18.
+	_, err = h.HandleViewEvent(context.Background(), pluginsdk.ViewEvent{
+		SessionID: "sv1", ViewID: viewIDSettings, Type: pluginsdk.ViewEventChange, TargetID: "taskbarItems", Value: `["net"]`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.HandleViewEvent(context.Background(), pluginsdk.ViewEvent{
+		SessionID: "sv1", ViewID: viewIDSettings, Type: pluginsdk.ViewEventChange, TargetID: "taskbarItemGap", Value: "18",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.HandleViewEvent(context.Background(), pluginsdk.ViewEvent{
+		SessionID: "sv1", ViewID: viewIDSettings, Type: pluginsdk.ViewEventChange, TargetID: "colorNetDown", Value: "#00FFAA",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := h.getConfig()
+	if got.TaskbarShowCPU || got.TaskbarShowMem || !got.TaskbarShowNet || got.TaskbarItemGap != 18 || got.ColorNetDown != "#00FFAA" {
+		t.Fatalf("unexpected updated config: %+v", got)
+	}
+
+	// Reset colors action clears custom color.
+	_, err = h.HandleViewEvent(context.Background(), pluginsdk.ViewEvent{
+		SessionID: "sv1", ViewID: viewIDSettings, Type: pluginsdk.ViewEventAction, TargetID: "reset-colors",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.getConfig().ColorNetDown != "" {
+		t.Fatalf("expected cleared colorNetDown after reset-colors, got %q", h.getConfig().ColorNetDown)
+	}
+
+	// Clean up test widgets & close session.
+	_, _ = h.HandleViewEvent(context.Background(), pluginsdk.ViewEvent{
+		SessionID: "sv1", ViewID: viewIDSettings, Type: pluginsdk.ViewEventChange, TargetID: "showTaskbar", Value: "false",
+	})
+	_ = h.CloseView(context.Background(), pluginsdk.ViewCloseRequest{SessionID: "sv1"})
+}
+

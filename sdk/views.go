@@ -22,6 +22,30 @@ const (
 	ViewEventInput    = "input"
 	ViewEventDropdown = "dropdown"
 	ViewEventAction   = "action"
+	ViewEventChange   = "change"
+)
+
+const (
+	BlockHeading     = "heading"
+	BlockBadges      = "badges"
+	BlockButtons     = "buttons"
+	BlockSection     = "section"
+	BlockCallout     = "callout"
+	BlockDivider     = "divider"
+	BlockLoading     = "loading"
+	BlockGrid        = "grid"
+	BlockCollapsible = "collapsible"
+	BlockControl     = "control"
+)
+
+const (
+	ControlSwitch = "switch"
+	ControlSlider = "slider"
+	ControlSelect = "select"
+	ControlNumber = "number"
+	ControlText   = "text"
+	ControlChips  = "chips"
+	ControlColor  = "color"
 )
 
 // OpenViewAction is the optional structured JSON payload for Action.Value when Kind == KindOpenView.
@@ -117,7 +141,8 @@ type ViewListItem struct {
 }
 
 type ViewBlock struct {
-	Kind       string       `json:"kind"` // heading, badges, buttons, section, callout, divider, loading
+	Kind       string       `json:"kind"` // heading, badges, buttons, section, callout, divider, loading, grid, collapsible, control
+	ID         string       `json:"id,omitempty"`
 	Title      string       `json:"title,omitempty"`
 	Subtitle   string       `json:"subtitle,omitempty"`
 	Text       string       `json:"text,omitempty"`
@@ -126,7 +151,39 @@ type ViewBlock struct {
 	Selectable bool         `json:"selectable,omitempty"`
 	Badges     []string     `json:"badges,omitempty"`
 	Buttons    []ViewButton `json:"buttons,omitempty"`
+	Columns    int          `json:"columns,omitempty"`   // grid: 1..3
+	Collapsed  bool         `json:"collapsed,omitempty"` // collapsible initial state
+	Children   []ViewBlock  `json:"children,omitempty"`  // grid / collapsible children
+	Control    *ViewControl `json:"control,omitempty"`   // control block
 }
+
+type ViewControlOption struct {
+	Value string `json:"value"`
+	Label string `json:"label"`
+}
+
+type ViewControl struct {
+	ID          string              `json:"id"`
+	Kind        string              `json:"kind"` // switch, slider, select, number, text, chips, color
+	Title       string              `json:"title"`
+	Description string              `json:"description,omitempty"`
+	Disabled    bool                `json:"disabled,omitempty"`
+	Span        int                 `json:"span,omitempty"`
+	BoolValue   bool                `json:"boolValue,omitempty"`
+	NumberValue float64             `json:"numberValue,omitempty"`
+	TextValue   string              `json:"textValue,omitempty"`
+	Selected    []string            `json:"selected,omitempty"`
+	Min         *float64            `json:"min,omitempty"`
+	Max         *float64            `json:"max,omitempty"`
+	Step        *float64            `json:"step,omitempty"`
+	Unit        string              `json:"unit,omitempty"`
+	Placeholder string              `json:"placeholder,omitempty"`
+	Options     []ViewControlOption `json:"options,omitempty"`
+	Swatches    []string            `json:"swatches,omitempty"`
+}
+
+// Float64 returns a pointer to v for optional numeric constraints like Min/Max/Step.
+func Float64(v float64) *float64 { return &v }
 
 // ViewHandler is optional. Implementing it advertises the "views.v1" capability
 // so the launcher can host rich interactive views in-panel or in a detached window.

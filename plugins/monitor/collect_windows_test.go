@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"image"
 	"testing"
 	"time"
 	"unsafe"
@@ -128,14 +129,62 @@ func TestProgressAndBatteryTrafficLightColors(t *testing.T) {
 	if got := batteryColor(15, th); got != th.Danger {
 		t.Fatalf("battery 15%% = %#x, want danger", got)
 	}
-	if got := loadColor(40, 90, th, colorGoodGreen); got != colorGoodGreen {
+	if got := loadColor(40, 65, 90, th, colorGoodGreen); got != colorGoodGreen {
 		t.Fatalf("load 40%% = %#x, want base", got)
 	}
-	if got := loadColor(70, 90, th, colorGoodGreen); got != colorWarnAmber {
+	if got := loadColor(70, 65, 90, th, colorGoodGreen); got != colorWarnAmber {
 		t.Fatalf("load 70%% = %#x, want amber", got)
 	}
-	if got := loadColor(92, 90, th, colorGoodGreen); got != th.Danger {
+	if got := loadColor(92, 65, 90, th, colorGoodGreen); got != th.Danger {
 		t.Fatalf("load 92%% = %#x, want danger", got)
+	}
+}
+
+func TestTaskbarCustomColumnsGapAndColors(t *testing.T) {
+	tb := taskbarLayout{barRect: image.Rect(0, 1032, 1920, 1080), scale: 1.0, dark: true, valid: true}
+	snap := Snapshot{
+		CPU: CPUMetrics{UsagePercent: 22},
+		Mem: MemMetrics{UsagePercent: 48},
+		Net: NetMetrics{DownBps: 1500_000, UpBps: 250_000},
+	}
+
+	// Net-only mode renders exactly 1 column with custom colors & down-top order.
+	cfg := DefaultConfig()
+	cfg.TaskbarShowCPU = false
+	cfg.TaskbarShowMem = false
+	cfg.TaskbarShowGPU = false
+	cfg.TaskbarShowNet = true
+	cfg.TaskbarNetOrder = NetOrderDownTop
+	cfg.ColorNetDown = "#00FF88"
+	cfg.ColorNetUp = "#FF00AA"
+	cols := buildTaskbarColumns(cfg, tb, snap)
+	if len(cols) != 1 {
+		t.Fatalf("expected 1 net-only column, got %d", len(cols))
+	}
+	if cols[0].topColor != 0x00FF88 || cols[0].botColor != 0xFF00AA {
+		t.Fatalf("custom net colors mismatch: top=%#x bot=%#x", cols[0].topColor, cols[0].botColor)
+	}
+
+	// Item gap setting directly adjusts total taskbar widget width.
+	cfg2 := DefaultConfig()
+	cfg2.TaskbarItemGap = 4
+	wSmall, _ := measureTaskbarSize(cfg2, tb, snap)
+	cfg2.TaskbarItemGap = 24
+	wLarge, _ := measureTaskbarSize(cfg2, tb, snap)
+	if wLarge-wSmall != 20 {
+		t.Fatalf("expected width delta 20 for gap +20, got %d (%d -> %d)", wLarge-wSmall, wSmall, wLarge)
+	}
+}
+
+func TestParseLocaleAndHexColor(t *testing.T) {
+	if parseLocale("en-US") != langEn || parseLocale("zh-Hant") != langZhHant || parseLocale("zh-Hans") != langZhHans {
+		t.Fatal("unexpected parseLocale mapping")
+	}
+	if c, ok := ParseHexColor("#4CC2FF"); !ok || c != 0x4CC2FF {
+		t.Fatalf("ParseHexColor #4CC2FF failed: %#x %v", c, ok)
+	}
+	if c, ok := ParseHexColor("f80"); !ok || c != 0xFF8800 {
+		t.Fatalf("ParseHexColor shorthand failed: %#x %v", c, ok)
 	}
 }
 

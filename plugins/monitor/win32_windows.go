@@ -75,6 +75,8 @@ type monitorInfo struct {
 }
 
 const (
+	wsChild              = 0x40000000
+	wsClipSiblings       = 0x04000000
 	wsPopup              = 0x80000000
 	wsVisible            = 0x10000000
 	wsExTopmost          = 0x00000008
@@ -82,8 +84,11 @@ const (
 	wsExToolWindow       = 0x00000080
 	wsExLayered          = 0x00080000
 	wsExNoActivate       = 0x08000000
+	gwlStyle             = ^uintptr(15) // -16
 	gwlExStyle           = ^uintptr(19) // -20
-	hwndTopmost          = ^uintptr(0)  // -1
+	hwndTop              = uintptr(0)
+	hwndTopmost          = ^uintptr(0) // -1
+	gwChild              = 5
 	swpNoSize            = 0x0001
 	swpNoMove            = 0x0002
 	swpNoZOrder          = 0x0004
@@ -411,4 +416,87 @@ func setWindowExStyleBit(hwnd uintptr, bit uintptr, enable bool) {
 
 func isWindowVisible(hwnd uintptr) bool {
 	return hwnd != 0 && call(user32Mod, "IsWindowVisible", hwnd) != 0
+}
+
+func cursorPos() image.Point {
+	var pt winPoint
+	call(user32Mod, "GetCursorPos", uintptr(unsafe.Pointer(&pt)))
+	return image.Pt(int(pt.X), int(pt.Y))
+}
+
+func windowScreenRect(hwnd uintptr) image.Rectangle {
+	if hwnd == 0 {
+		return image.Rectangle{}
+	}
+	var wr winRect
+	if call(user32Mod, "GetWindowRect", hwnd, uintptr(unsafe.Pointer(&wr))) == 0 {
+		return image.Rectangle{}
+	}
+	return wr.rect()
+}
+
+// attachToTaskbar reparents hwnd as a WS_CHILD | WS_EX_LAYERED child of Shell_TrayWnd
+// so it shares the taskbar's exact DWM band and never drops behind it on window switches.
+func attachToTaskbar(hwnd, trayHwnd uintptr) bool {
+	if hwnd == 0 || trayHwnd == 0 {
+		return false
+	}
+	style := call(user32Mod, "GetWindowLongPtrW", hwnd, gwlStyle)
+	style &^= wsPopup
+	style |= wsChild | wsClipSiblings
+	call(user32Mod, "SetWindowLongPtrW", hwnd, gwlStyle, style)
+
+	ex := call(user32Mod, "GetWindowLongPtrW", hwnd, gwlExStyle)
+	ex &^= wsExTopmost
+	ex |= wsExLayered | wsExToolWindow | wsExNoActivate
+	call(user32Mod, "SetWindowLongPtrW", hwnd, gwlExStyle, ex)
+
+	if call(user32Mod, "SetParent", hwnd, trayHwnd) == 0 {
+		return false
+	}
+	return true
+}
+
+func detachFromTaskbar(hwnd uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	call(user32Mod, "SetParent", hwnd, 0)
+	style := call(user32Mod, "GetWindowLongPtrW", hwnd, gwlStyle)
+	style &^= wsChild
+	style |= wsPopup
+	call(user32Mod, "SetWindowLongPtrW", hwnd, gwlStyle, style)
+}
+
+// ensureTopTaskbarChild keeps hwnd above Windows 11's XAML DesktopWindowContentBridge sibling.
+func ensureTopTaskbarChild(hwnd, trayHwnd uintptr) {
+	if hwnd == 0 || trayHwnd == 0 {
+		return
+	}
+	if call(user32Mod, "GetWindow", trayHwnd, gwChild) != hwnd {
+		call(user32Mod, "SetWindowPos", hwnd, hwndTop, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+	}
+}
+
+func computeFlyoutPos(anchor image.Rectangle, w, h int, work image.Rectangle, scale float64) image.Point {
+	gap := dip(8, scale)
+	x := anchor.Min.X + (anchor.Dx()-w)/2
+	y := anchor.Min.Y - h - gap
+	if y < work.Min.Y {
+		// Taskbar at top of screen: open below anchor instead.
+		y = anchor.Max.Y + gap
+	}
+	if x < work.Min.X+dip(6, scale) {
+		x = work.Min.X + dip(6, scale)
+	}
+	if x+w > work.Max.X-dip(6, scale) {
+		x = work.Max.X - w - dip(6, scale)
+	}
+	if y+h > work.Max.Y {
+		y = work.Max.Y - h
+	}
+	if y < work.Min.Y {
+		y = work.Min.Y
+	}
+	return image.Pt(x, y)
 }

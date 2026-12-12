@@ -17,10 +17,8 @@ const (
 	NetUnitKBps = "kbps"
 	NetUnitMbps = "mbps"
 
-	TaskbarNetCPUMem = "net_cpu_mem"
-	TaskbarAll       = "all"
-	TaskbarNetOnly   = "net_only"
-	TaskbarCPUMemGPU = "cpu_mem_gpu"
+	NetOrderUpTop   = "up_top"
+	NetOrderDownTop = "down_top"
 )
 
 type Config struct {
@@ -30,6 +28,7 @@ type Config struct {
 	RefreshMs          int
 	FollowHostTheme    bool
 	Opacity            float64
+	FloatFontScale     float64
 	LockPosition       bool
 	ClickThrough       bool
 	HideOnFullscreen   bool
@@ -42,8 +41,29 @@ type Config struct {
 	ShowBattery        bool
 	NetUnit            string
 	NetAdapter         string
-	TaskbarMetrics     string
+
+	// Advanced Taskbar Customization
+	TaskbarShowCPU     bool
+	TaskbarShowMem     bool
+	TaskbarShowGPU     bool
+	TaskbarShowNet     bool
+	TaskbarShowTemp    bool
+	TaskbarHoverFlyout bool
+	TaskbarItemGap     int
+	TaskbarFontSize    int
+	TaskbarNetOrder    string
 	TaskbarOffsetX     int
+
+	// Custom Hex Colors (#RRGGBB, empty = auto/theme)
+	ColorNetDown     string
+	ColorNetUp       string
+	ColorCPU         string
+	ColorMem         string
+	ColorGPU         string
+	ColorTaskbarText string
+
+	// Thresholds & Alerts
+	WarnThreshold      float64
 	AlertEnabled       bool
 	CPUAlertThreshold  float64
 	MemAlertThreshold  float64
@@ -58,6 +78,7 @@ func DefaultConfig() Config {
 		RefreshMs:          1000,
 		FollowHostTheme:    true,
 		Opacity:            0.72,
+		FloatFontScale:     1.0,
 		LockPosition:       false,
 		ClickThrough:       false,
 		HideOnFullscreen:   true,
@@ -70,8 +91,17 @@ func DefaultConfig() Config {
 		ShowBattery:        true,
 		NetUnit:            NetUnitAuto,
 		NetAdapter:         "",
-		TaskbarMetrics:     TaskbarNetCPUMem,
+		TaskbarShowCPU:     true,
+		TaskbarShowMem:     true,
+		TaskbarShowGPU:     false,
+		TaskbarShowNet:     true,
+		TaskbarShowTemp:    false,
+		TaskbarHoverFlyout: true,
+		TaskbarItemGap:     8,
+		TaskbarFontSize:    11,
+		TaskbarNetOrder:    NetOrderUpTop,
 		TaskbarOffsetX:     0,
+		WarnThreshold:      65,
 		AlertEnabled:       false,
 		CPUAlertThreshold:  90,
 		MemAlertThreshold:  90,
@@ -123,6 +153,7 @@ func ParseConfig(values map[string]any) Config {
 	}
 	cfg.FollowHostTheme = getBool("followHostTheme", cfg.FollowHostTheme)
 	cfg.Opacity = clampFloat(getFloat("opacity", cfg.Opacity), 0.15, 1.0)
+	cfg.FloatFontScale = clampFloat(getFloat("floatFontScale", cfg.FloatFontScale), 0.8, 1.4)
 	cfg.LockPosition = getBool("lockPosition", cfg.LockPosition)
 	cfg.ClickThrough = getBool("clickThrough", cfg.ClickThrough)
 	cfg.HideOnFullscreen = getBool("hideOnFullscreen", cfg.HideOnFullscreen)
@@ -138,16 +169,57 @@ func ParseConfig(values map[string]any) Config {
 		cfg.NetUnit = unit
 	}
 	cfg.NetAdapter = strings.TrimSpace(getString("netAdapter", cfg.NetAdapter))
-	switch tm := getString("taskbarMetrics", cfg.TaskbarMetrics); tm {
-	case TaskbarNetCPUMem, TaskbarAll, TaskbarNetOnly, TaskbarCPUMemGPU:
-		cfg.TaskbarMetrics = tm
+
+	cfg.TaskbarShowCPU = getBool("taskbarShowCPU", cfg.TaskbarShowCPU)
+	cfg.TaskbarShowMem = getBool("taskbarShowMem", cfg.TaskbarShowMem)
+	cfg.TaskbarShowGPU = getBool("taskbarShowGPU", cfg.TaskbarShowGPU)
+	cfg.TaskbarShowNet = getBool("taskbarShowNet", cfg.TaskbarShowNet)
+	cfg.TaskbarShowTemp = getBool("taskbarShowTemp", cfg.TaskbarShowTemp)
+	cfg.TaskbarHoverFlyout = getBool("taskbarHoverFlyout", cfg.TaskbarHoverFlyout)
+	cfg.TaskbarItemGap = int(clampFloat(getFloat("taskbarItemGap", float64(cfg.TaskbarItemGap)), 2, 40))
+	cfg.TaskbarFontSize = int(clampFloat(getFloat("taskbarFontSize", float64(cfg.TaskbarFontSize)), 9, 16))
+	switch ord := getString("taskbarNetOrder", cfg.TaskbarNetOrder); ord {
+	case NetOrderUpTop, NetOrderDownTop:
+		cfg.TaskbarNetOrder = ord
 	}
 	cfg.TaskbarOffsetX = int(clampFloat(getFloat("taskbarOffsetX", float64(cfg.TaskbarOffsetX)), -800, 800))
+
+	cfg.ColorNetDown = strings.TrimSpace(getString("colorNetDown", cfg.ColorNetDown))
+	cfg.ColorNetUp = strings.TrimSpace(getString("colorNetUp", cfg.ColorNetUp))
+	cfg.ColorCPU = strings.TrimSpace(getString("colorCPU", cfg.ColorCPU))
+	cfg.ColorMem = strings.TrimSpace(getString("colorMem", cfg.ColorMem))
+	cfg.ColorGPU = strings.TrimSpace(getString("colorGPU", cfg.ColorGPU))
+	cfg.ColorTaskbarText = strings.TrimSpace(getString("colorTaskbarText", cfg.ColorTaskbarText))
+
+	cfg.WarnThreshold = clampFloat(getFloat("warnThreshold", cfg.WarnThreshold), 40, 95)
 	cfg.AlertEnabled = getBool("alertEnabled", cfg.AlertEnabled)
 	cfg.CPUAlertThreshold = clampFloat(getFloat("cpuAlertThreshold", cfg.CPUAlertThreshold), 50, 100)
 	cfg.MemAlertThreshold = clampFloat(getFloat("memAlertThreshold", cfg.MemAlertThreshold), 50, 100)
 	cfg.TempAlertThreshold = clampFloat(getFloat("tempAlertThreshold", cfg.TempAlertThreshold), 50, 105)
 	return cfg
+}
+
+// ParseHexColor parses "#RRGGBB" or "RRGGBB" (or "#RGB") into 0xRRGGBB.
+func ParseHexColor(s string) (uint32, bool) {
+	s = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), "#"))
+	if len(s) == 3 {
+		s = string([]byte{s[0], s[0], s[1], s[1], s[2], s[2]})
+	}
+	if len(s) != 6 {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(s, 16, 32)
+	if err != nil {
+		return 0, false
+	}
+	return uint32(v), true
+}
+
+func resolveColor(custom string, fallback uint32) uint32 {
+	if c, ok := ParseHexColor(custom); ok {
+		return c
+	}
+	return fallback
 }
 
 func NextStyle(current string) string {
@@ -162,13 +234,18 @@ func NextStyle(current string) string {
 }
 
 func StyleLabel(style string) string {
+	return StyleLabelLang(style, langZhHans)
+}
+
+func StyleLabelLang(style string, lang langCode) string {
+	str := getStrings(lang)
 	switch style {
 	case StyleCompact:
-		return "极简胶囊"
+		return str.StyleCompactLabel
 	case StyleGraph:
-		return "折线仪表"
+		return str.StyleGraphLabel
 	default:
-		return "现代卡片"
+		return str.StyleCardLabel
 	}
 }
 
@@ -182,11 +259,12 @@ func clampFloat(v, minV, maxV float64) float64 {
 	return v
 }
 
-// WindowPlacementState persists the floating widget's user-dragged position.
+// WindowPlacementState persists the floating widget position and one-time setup flags.
 type WindowPlacementState struct {
-	HasPosition bool `json:"hasPosition"`
-	X           int  `json:"x"`
-	Y           int  `json:"y"`
+	HasPosition    bool `json:"hasPosition"`
+	X              int  `json:"x"`
+	Y              int  `json:"y"`
+	DriverPrompted bool `json:"driverPrompted,omitempty"`
 }
 
 func loadPlacementState(dataDir string) WindowPlacementState {

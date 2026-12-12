@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/FluentLauncher/FluentLauncher-plugins/sdk"
@@ -15,28 +16,26 @@ import (
 )
 
 const (
-	timerTickID          = 1
-	msgRunTask           = wmApp + 11
-	menuCmdOpenDashboard = 1001
-	menuCmdStyleCard     = 1002
-	menuCmdStyleCompact  = 1003
-	menuCmdStyleGraph    = 1004
-	menuCmdToggleFloat   = 1005
-	menuCmdToggleTaskbar = 1006
-	menuCmdToggleLock    = 1007
-	menuCmdToggleClick     = 1008
-	menuCmdToggleFS        = 1009
-	menuCmdHideAll         = 1010
-	menuCmdInstallDriver   = 1011
-	menuCmdUninstallDriver = 1012
+	timerTickID             = 1
+	timerWatchID            = 2
+	msgRunTask              = wmApp + 11
+	menuCmdOpenDashboard    = 1001
+	menuCmdStyleCard        = 1002
+	menuCmdStyleCompact     = 1003
+	menuCmdStyleGraph       = 1004
+	menuCmdToggleFloat      = 1005
+	menuCmdToggleTaskbar    = 1006
+	menuCmdToggleHover      = 1007
+	menuCmdToggleLock       = 1008
+	menuCmdToggleClick      = 1009
+	menuCmdToggleFS         = 1010
+	menuCmdHideAll          = 1011
 )
 
 type desktopCallbacks struct {
-	onSettingToggle   func(key string, value any)
-	onOpenDashboard   func()
-	onSampleTick      func(snap Snapshot)
-	onInstallDriver   func()
-	onUninstallDriver func()
+	onSettingToggle func(key string, value any)
+	onOpenDashboard func()
+	onSampleTick    func(snap Snapshot)
 }
 
 type desktopUI struct {
@@ -44,25 +43,32 @@ type desktopUI struct {
 	tasks       []func()
 	ready       chan struct{}
 	closed      atomic.Bool
-	threadID    uint32
 	msgHwnd     uintptr
 	floatHwnd   uintptr
 	taskbarHwnd uintptr
+	flyoutHwnd  uintptr
 
-	floatSurf    *layeredSurface
-	taskbarSurf  *layeredSurface
-	floatPos     image.Point
-	floatHasPos  bool
-	floatSize    image.Point
-	floatMat     string
-	taskbarRect  image.Rectangle
-	taskbarMsgID uint32
+	floatSurf        *layeredSurface
+	taskbarSurf      *layeredSurface
+	flyoutSurf       *layeredSurface
+	floatPos         image.Point
+	floatHasPos      bool
+	floatSize        image.Point
+	floatMat         string
+	flyoutMat        string
+	flyoutVisible    bool
+	hoverSince       time.Time
+	leaveSince       time.Time
+	attachedTrayHwnd uintptr
+	taskbarRect      image.Rectangle
+	taskbarMsgID     uint32
 
 	dragging   bool
 	dragOffset image.Point
 
 	cfg       Config
 	theme     pluginsdk.Theme
+	lang      langCode
 	dataDir   string
 	collector *Collector
 	cb        desktopCallbacks
@@ -82,6 +88,7 @@ func newDesktopUI(collector *Collector, cb desktopCallbacks) *desktopUI {
 		ready:     make(chan struct{}),
 		cfg:       DefaultConfig(),
 		theme:     defaultPluginTheme(),
+		lang:      defaultSystemLang(),
 		collector: collector,
 		cb:        cb,
 	}
@@ -111,6 +118,15 @@ func (d *desktopUI) SetHasViews(v bool) {
 	d.hasViews.Store(v)
 }
 
+func (d *desktopUI) SetLang(lang langCode) {
+	d.post(func() {
+		if d.lang != lang {
+			d.lang = lang
+			d.syncWindows(false)
+		}
+	})
+}
+
 func (d *desktopUI) SetDataDir(dir string) {
 	d.post(func() {
 		d.dataDir = dir
@@ -132,6 +148,9 @@ func (d *desktopUI) ApplyConfig(cfg Config) {
 		d.activeFlag.Store(cfg.ShowFloat || cfg.ShowTaskbar)
 		if prevInterval != cfg.RefreshMs && d.msgHwnd != 0 {
 			call(user32Mod, "SetTimer", d.msgHwnd, timerTickID, uintptr(max(250, cfg.RefreshMs)), 0)
+		}
+		if !cfg.ShowTaskbar || !cfg.TaskbarHoverFlyout {
+			d.hideFlyout()
 		}
 		d.syncWindows(true)
 	})
@@ -160,7 +179,6 @@ func (d *desktopUI) runLoop() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	// Ensure per-monitor DPI awareness V2 so coordinates & fonts stay razor sharp.
 	call(user32Mod, "SetProcessDpiAwarenessContext", ^uintptr(3)) // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 (-4)
 
 	d.gp = startGdiplus()
@@ -171,11 +189,21 @@ func (d *desktopUI) runLoop() {
 		if d.taskbarSurf != nil {
 			d.taskbarSurf.close()
 		}
-		if d.floatHwnd != 0 {
-			call(user32Mod, "DestroyWindow", d.floatHwnd)
+		if d.flyoutSurf != nil {
+			d.flyoutSurf.close()
+		}
+		if d.flyoutHwnd != 0 {
+			call(user32Mod, "DestroyWindow", d.flyoutHwnd)
 		}
 		if d.taskbarHwnd != 0 {
+			if d.attachedTrayHwnd != 0 {
+				detachFromTaskbar(d.taskbarHwnd)
+				d.attachedTrayHwnd = 0
+			}
 			call(user32Mod, "DestroyWindow", d.taskbarHwnd)
+		}
+		if d.floatHwnd != 0 {
+			call(user32Mod, "DestroyWindow", d.floatHwnd)
 		}
 		if d.gp != nil {
 			d.gp.close()
@@ -202,14 +230,12 @@ func (d *desktopUI) runLoop() {
 	tbCreatedStr, _ := windows.UTF16PtrFromString("TaskbarCreated")
 	d.taskbarMsgID = uint32(call(user32Mod, "RegisterWindowMessageW", uintptr(unsafe.Pointer(tbCreatedStr))))
 
-	// Message-only controller window.
 	titleMsg, _ := windows.UTF16PtrFromString("FLMonitorCtrl")
 	d.msgHwnd = call(user32Mod, "CreateWindowExW",
 		0, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(titleMsg)),
 		0, 0, 0, 0, 0, 0, 0, hInst, 0,
 	)
 
-	// Floating transparent window.
 	titleFloat, _ := windows.UTF16PtrFromString("FLMonitorFloat")
 	d.floatHwnd = call(user32Mod, "CreateWindowExW",
 		wsExTopmost|wsExToolWindow|wsExLayered|wsExNoActivate,
@@ -218,20 +244,28 @@ func (d *desktopUI) runLoop() {
 		0, 0, 220, 140, 0, 0, hInst, 0,
 	)
 
-	// Taskbar embedded transparent window.
 	titleTB, _ := windows.UTF16PtrFromString("FLMonitorTaskbar")
 	d.taskbarHwnd = call(user32Mod, "CreateWindowExW",
-		wsExTopmost|wsExToolWindow|wsExLayered|wsExNoActivate,
+		wsExToolWindow|wsExLayered|wsExNoActivate,
 		uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(titleTB)),
 		wsPopup,
 		0, 0, 150, 40, 0, 0, hInst, 0,
 	)
 
+	titleFly, _ := windows.UTF16PtrFromString("FLMonitorFlyout")
+	d.flyoutHwnd = call(user32Mod, "CreateWindowExW",
+		wsExTopmost|wsExToolWindow|wsExLayered|wsExNoActivate,
+		uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(titleFly)),
+		wsPopup,
+		0, 0, 270, 240, 0, 0, hInst, 0,
+	)
+
 	d.activeFlag.Store(d.cfg.ShowFloat || d.cfg.ShowTaskbar)
 	call(user32Mod, "SetTimer", d.msgHwnd, timerTickID, uintptr(max(250, d.cfg.RefreshMs)), 0)
+	// Fast 100ms watchdog keeps taskbar child on top of Win11 XAML bridge & tracks hover flyout smoothly.
+	call(user32Mod, "SetTimer", d.msgHwnd, timerWatchID, 100, 0)
 	close(d.ready)
 
-	// Initial warm-up sample so first paint shows real numbers quickly.
 	d.onTimerTick()
 
 	var msg winMsg
@@ -255,24 +289,79 @@ func (d *desktopUI) drainTasks() {
 	}
 }
 
+func (d *desktopUI) onWatchTick() {
+	if !d.cfg.ShowTaskbar || !isWindowVisible(d.taskbarHwnd) {
+		if d.flyoutVisible {
+			d.hideFlyout()
+		}
+		return
+	}
+	// Keep our WS_CHILD taskbar window cleanly above Win11's XAML DesktopWindowContentBridge.
+	if d.attachedTrayHwnd != 0 {
+		ensureTopTaskbarChild(d.taskbarHwnd, d.attachedTrayHwnd)
+	}
+	if !d.cfg.TaskbarHoverFlyout {
+		if d.flyoutVisible {
+			d.hideFlyout()
+		}
+		return
+	}
+
+	now := time.Now()
+	pt := cursorPos()
+	tbRect := windowScreenRect(d.taskbarHwnd)
+	inTB := !tbRect.Empty() && pt.In(tbRect)
+	inFly := false
+	if d.flyoutVisible {
+		fr := windowScreenRect(d.flyoutHwnd)
+		// Allow a 10px vertical bridge between taskbar strip and flyout so moving cursor up never flickers.
+		frBridge := image.Rect(fr.Min.X, fr.Min.Y, fr.Max.X, fr.Max.Y+14)
+		inFly = !fr.Empty() && pt.In(frBridge)
+	}
+
+	if inTB || inFly {
+		d.leaveSince = time.Time{}
+		if !d.flyoutVisible {
+			if d.hoverSince.IsZero() {
+				d.hoverSince = now
+			} else if now.Sub(d.hoverSince) >= 240*time.Millisecond {
+				snap, _, _, _ := d.collector.Latest(d.cfg, true)
+				d.paintFlyout(snap, tbRect, true)
+			}
+		}
+	} else {
+		d.hoverSince = time.Time{}
+		if d.flyoutVisible {
+			if d.leaveSince.IsZero() {
+				d.leaveSince = now
+			} else if now.Sub(d.leaveSince) >= 220*time.Millisecond {
+				d.hideFlyout()
+			}
+		}
+	}
+}
+
 func (d *desktopUI) onTimerTick() {
 	wantFloat := d.cfg.ShowFloat
 	wantTaskbar := d.cfg.ShowTaskbar
 	wantViews := d.hasViews.Load()
+	wantProcs := wantViews || d.flyoutVisible
 	if !wantFloat && !wantTaskbar && !wantViews {
 		d.hideWidget(d.floatHwnd)
-		d.hideWidget(d.taskbarHwnd)
+		d.hideTaskbar()
+		d.hideFlyout()
 		return
 	}
 
-	snap, hist := d.collector.Sample(d.cfg, wantViews)
+	snap, hist := d.collector.Sample(d.cfg, wantProcs)
 	if d.cb.onSampleTick != nil {
 		d.cb.onSampleTick(snap)
 	}
 
 	if d.cfg.HideOnFullscreen && isFullscreenActive(d.floatHwnd, d.taskbarHwnd) {
 		d.hideWidget(d.floatHwnd)
-		d.hideWidget(d.taskbarHwnd)
+		d.hideTaskbar()
+		d.hideFlyout()
 		return
 	}
 
@@ -285,7 +374,15 @@ func (d *desktopUI) onTimerTick() {
 	if wantTaskbar {
 		d.paintTaskbar(snap)
 	} else {
-		d.hideWidget(d.taskbarHwnd)
+		d.hideTaskbar()
+		d.hideFlyout()
+	}
+
+	if d.flyoutVisible {
+		tbRect := windowScreenRect(d.taskbarHwnd)
+		if !tbRect.Empty() {
+			d.paintFlyout(snap, tbRect, false)
+		}
 	}
 }
 
@@ -294,15 +391,17 @@ func (d *desktopUI) syncWindows(forceMaterial bool) {
 		d.hideWidget(d.floatHwnd)
 	}
 	if !d.cfg.ShowTaskbar {
-		d.hideWidget(d.taskbarHwnd)
+		d.hideTaskbar()
+		d.hideFlyout()
 	}
 	if !d.cfg.ShowFloat && !d.cfg.ShowTaskbar {
 		return
 	}
-	snap, cpuH, gpuH, netH := d.collector.Latest(d.cfg, false)
+	snap, cpuH, gpuH, netH := d.collector.Latest(d.cfg, d.flyoutVisible)
 	if d.cfg.HideOnFullscreen && isFullscreenActive(d.floatHwnd, d.taskbarHwnd) {
 		d.hideWidget(d.floatHwnd)
-		d.hideWidget(d.taskbarHwnd)
+		d.hideTaskbar()
+		d.hideFlyout()
 		return
 	}
 	if d.cfg.ShowFloat {
@@ -310,6 +409,12 @@ func (d *desktopUI) syncWindows(forceMaterial bool) {
 	}
 	if d.cfg.ShowTaskbar {
 		d.paintTaskbar(snap)
+	}
+	if d.flyoutVisible {
+		tbRect := windowScreenRect(d.taskbarHwnd)
+		if !tbRect.Empty() {
+			d.paintFlyout(snap, tbRect, forceMaterial)
+		}
 	}
 }
 
@@ -319,12 +424,28 @@ func (d *desktopUI) hideWidget(hwnd uintptr) {
 	}
 }
 
+func (d *desktopUI) hideTaskbar() {
+	d.hideWidget(d.taskbarHwnd)
+	if d.attachedTrayHwnd != 0 {
+		detachFromTaskbar(d.taskbarHwnd)
+		d.attachedTrayHwnd = 0
+	}
+}
+
+func (d *desktopUI) hideFlyout() {
+	d.flyoutVisible = false
+	d.hoverSince = time.Time{}
+	d.leaveSince = time.Time{}
+	d.hideWidget(d.flyoutHwnd)
+}
+
 func (d *desktopUI) paintFloat(snap Snapshot, cpuH, gpuH, netH []float64, forceMaterial bool) {
 	if d.floatHwnd == 0 {
 		return
 	}
 	scale := uiScaleForWindow(d.floatHwnd)
-	sz := measureFloatSize(d.cfg, snap, scale)
+	str := getStrings(d.lang)
+	sz := measureFloatSize(d.cfg, snap, scale, str)
 	resized := d.floatSurf == nil || d.floatSurf.w != sz.w || d.floatSurf.h != sz.h
 	if resized {
 		if d.floatSurf != nil {
@@ -357,7 +478,7 @@ func (d *desktopUI) paintFloat(snap Snapshot, cpuH, gpuH, netH []float64, forceM
 		d.floatMat = applyWindowMaterial(d.floatHwnd, sz.w, sz.h, radius, d.theme, d.cfg)
 	}
 
-	renderFloatSurface(d.floatSurf, d.cfg, d.theme, d.floatMat, snap, cpuH, gpuH, netH, scale)
+	renderFloatSurface(d.floatSurf, d.cfg, d.theme, d.floatMat, snap, cpuH, gpuH, netH, scale, str)
 	d.floatSurf.present(d.floatHwnd, d.floatPos)
 	if !isWindowVisible(d.floatHwnd) {
 		call(user32Mod, "ShowWindow", d.floatHwnd, swShowNA)
@@ -377,7 +498,15 @@ func (d *desktopUI) paintTaskbar(snap Snapshot) {
 		d.hideWidget(d.taskbarHwnd)
 		return
 	}
-	w, h := measureTaskbarSize(d.cfg, tb)
+
+	// Attach as a real WS_CHILD | WS_EX_LAYERED child of Shell_TrayWnd so it never drops behind the taskbar.
+	if d.attachedTrayHwnd != tb.hwnd {
+		if attachToTaskbar(d.taskbarHwnd, tb.hwnd) {
+			d.attachedTrayHwnd = tb.hwnd
+		}
+	}
+
+	w, h := measureTaskbarSize(d.cfg, tb, snap)
 	if d.taskbarSurf == nil || d.taskbarSurf.w != w || d.taskbarSurf.h != h {
 		if d.taskbarSurf != nil {
 			d.taskbarSurf.close()
@@ -388,21 +517,78 @@ func (d *desktopUI) paintTaskbar(snap Snapshot) {
 		}
 		d.taskbarSurf = s
 	}
+
 	rect := computeTaskbarWidgetRect(tb, w, h, d.cfg.TaskbarOffsetX)
 	d.taskbarRect = rect
 	renderTaskbarSurface(d.taskbarSurf, d.cfg, tb, snap)
-	d.taskbarSurf.present(d.taskbarHwnd, rect.Min)
-	if !isWindowVisible(d.taskbarHwnd) {
-		call(user32Mod, "ShowWindow", d.taskbarHwnd, swShowNA)
+
+	if d.attachedTrayHwnd == tb.hwnd {
+		// Parent-client coordinates inside Shell_TrayWnd.
+		relX := rect.Min.X - tb.barRect.Min.X
+		relY := rect.Min.Y - tb.barRect.Min.Y
+		d.taskbarSurf.presentInPlace(d.taskbarHwnd)
+		call(user32Mod, "SetWindowPos", d.taskbarHwnd, hwndTop,
+			uintptr(relX), uintptr(relY), uintptr(w), uintptr(h),
+			swpNoActivate|swpShowWindow|swpFrameChanged,
+		)
+		if !isWindowVisible(d.taskbarHwnd) {
+			call(user32Mod, "ShowWindow", d.taskbarHwnd, swShowNA)
+		}
+		ensureTopTaskbarChild(d.taskbarHwnd, tb.hwnd)
+	} else {
+		// Fallback if SetParent was rejected by OS policy.
+		d.taskbarSurf.present(d.taskbarHwnd, rect.Min)
+		if !isWindowVisible(d.taskbarHwnd) {
+			call(user32Mod, "ShowWindow", d.taskbarHwnd, swShowNA)
+		}
+		call(user32Mod, "SetWindowPos", d.taskbarHwnd, hwndTopmost,
+			uintptr(rect.Min.X), uintptr(rect.Min.Y), uintptr(w), uintptr(h),
+			swpNoActivate|swpShowWindow,
+		)
 	}
-	// Keep anchored above the taskbar without stealing focus.
-	call(user32Mod, "SetWindowPos", d.taskbarHwnd, hwndTopmost,
-		uintptr(rect.Min.X), uintptr(rect.Min.Y), uintptr(w), uintptr(h),
+}
+
+func (d *desktopUI) paintFlyout(snap Snapshot, tbRect image.Rectangle, forceMaterial bool) {
+	if d.flyoutHwnd == 0 {
+		return
+	}
+	scale := uiScaleForWindow(d.taskbarHwnd)
+	str := getStrings(d.lang)
+	sz := measureFlyoutSize(snap, scale)
+	resized := d.flyoutSurf == nil || d.flyoutSurf.w != sz.w || d.flyoutSurf.h != sz.h
+	if resized {
+		if d.flyoutSurf != nil {
+			d.flyoutSurf.close()
+		}
+		s, err := newLayeredSurface(sz.w, sz.h)
+		if err != nil {
+			return
+		}
+		d.flyoutSurf = s
+	}
+
+	work := workAreaForWindow(d.taskbarHwnd)
+	pos := computeFlyoutPos(tbRect, sz.w, sz.h, work, scale)
+
+	if resized || forceMaterial || !d.flyoutVisible {
+		radius := dip(int(max(8, d.theme.Radius)), scale)
+		d.flyoutMat = applyWindowMaterial(d.flyoutHwnd, sz.w, sz.h, radius, d.theme, d.cfg)
+	}
+
+	renderFlyoutSurface(d.flyoutSurf, d.cfg, d.theme, d.flyoutMat, snap, scale, str)
+	d.flyoutSurf.present(d.flyoutHwnd, pos)
+	d.flyoutVisible = true
+	if !isWindowVisible(d.flyoutHwnd) {
+		call(user32Mod, "ShowWindow", d.flyoutHwnd, swShowNA)
+	}
+	call(user32Mod, "SetWindowPos", d.flyoutHwnd, hwndTopmost,
+		uintptr(pos.X), uintptr(pos.Y), uintptr(sz.w), uintptr(sz.h),
 		swpNoActivate|swpShowWindow,
 	)
 }
 
 func (d *desktopUI) showContextMenu(hwnd uintptr) {
+	d.hideFlyout()
 	setNativeMenuTheme(d.theme.Dark)
 	menu := call(user32Mod, "CreatePopupMenu")
 	if menu == 0 {
@@ -410,6 +596,7 @@ func (d *desktopUI) showContextMenu(hwnd uintptr) {
 	}
 	defer call(user32Mod, "DestroyMenu", menu)
 
+	str := getStrings(d.lang)
 	appendItem := func(id uintptr, label string, checked bool) {
 		flags := uintptr(mfString)
 		if checked {
@@ -422,32 +609,31 @@ func (d *desktopUI) showContextMenu(hwnd uintptr) {
 		call(user32Mod, "AppendMenuW", menu, mfSeparator, 0, 0)
 	}
 
-	appendItem(menuCmdOpenDashboard, "打开任务管理器", false)
+	appendItem(menuCmdOpenDashboard, str.MenuTaskMgr, false)
 	appendSep()
-	appendItem(menuCmdStyleCard, "风格：现代卡片", d.cfg.FloatStyle == StyleCard)
-	appendItem(menuCmdStyleCompact, "风格：极简胶囊", d.cfg.FloatStyle == StyleCompact)
-	appendItem(menuCmdStyleGraph, "风格：折线仪表", d.cfg.FloatStyle == StyleGraph)
+	appendItem(menuCmdStyleCard, str.MenuStyleCard, d.cfg.FloatStyle == StyleCard)
+	appendItem(menuCmdStyleCompact, str.MenuStyleCompact, d.cfg.FloatStyle == StyleCompact)
+	appendItem(menuCmdStyleGraph, str.MenuStyleGraph, d.cfg.FloatStyle == StyleGraph)
 	appendSep()
-	appendItem(menuCmdToggleFloat, "显示桌面悬浮窗", d.cfg.ShowFloat)
-	appendItem(menuCmdToggleTaskbar, "内嵌到任务栏", d.cfg.ShowTaskbar)
+	appendItem(menuCmdToggleFloat, str.MenuShowFloat, d.cfg.ShowFloat)
+	appendItem(menuCmdToggleTaskbar, str.MenuShowTaskbar, d.cfg.ShowTaskbar)
+	appendItem(menuCmdToggleHover, str.MenuTaskbarHover, d.cfg.TaskbarHoverFlyout)
 	appendSep()
-	appendItem(menuCmdToggleLock, "锁定悬浮窗位置", d.cfg.LockPosition)
-	appendItem(menuCmdToggleClick, "悬浮窗鼠标穿透", d.cfg.ClickThrough)
-	appendItem(menuCmdToggleFS, "全屏应用时自动隐藏", d.cfg.HideOnFullscreen)
+	appendItem(menuCmdToggleLock, str.MenuLockPos, d.cfg.LockPosition)
+	appendItem(menuCmdToggleClick, str.MenuClickThrough, d.cfg.ClickThrough)
+	appendItem(menuCmdToggleFS, str.MenuHideFullscreen, d.cfg.HideOnFullscreen)
 	appendSep()
-	snap, _, _, _ := d.collector.Latest(d.cfg, false)
-	if !snap.Temp.PawnIOActive {
-		appendItem(menuCmdInstallDriver, "一键安装 CPU 温度驱动 (PawnIO)...", false)
-	} else {
-		appendItem(menuCmdUninstallDriver, "卸载 CPU 温度驱动 (PawnIO)...", false)
-	}
-	appendSep()
-	appendItem(menuCmdHideAll, "隐藏全部监控", false)
+	appendItem(menuCmdHideAll, str.MenuHideAll, false)
 
 	var pt winPoint
 	call(user32Mod, "GetCursorPos", uintptr(unsafe.Pointer(&pt)))
-	call(user32Mod, "SetForegroundWindow", hwnd)
-	cmd := call(user32Mod, "TrackPopupMenuEx", menu, tpmRightButton|tpmReturnCmd|tpmNonotify, uintptr(pt.X), uintptr(pt.Y), hwnd, 0)
+	// For a WS_CHILD taskbar window, anchor TrackPopupMenuEx to msgHwnd so focus returns cleanly.
+	owner := hwnd
+	if hwnd == d.taskbarHwnd && d.msgHwnd != 0 {
+		owner = d.msgHwnd
+	}
+	call(user32Mod, "SetForegroundWindow", owner)
+	cmd := call(user32Mod, "TrackPopupMenuEx", menu, tpmRightButton|tpmReturnCmd|tpmNonotify, uintptr(pt.X), uintptr(pt.Y), owner, 0)
 
 	notifySetting := func(key string, val any) {
 		if d.cb.onSettingToggle != nil {
@@ -482,6 +668,12 @@ func (d *desktopUI) showContextMenu(hwnd uintptr) {
 		d.activeFlag.Store(d.cfg.ShowFloat || d.cfg.ShowTaskbar)
 		d.syncWindows(true)
 		notifySetting("showTaskbar", d.cfg.ShowTaskbar)
+	case menuCmdToggleHover:
+		d.cfg.TaskbarHoverFlyout = !d.cfg.TaskbarHoverFlyout
+		if !d.cfg.TaskbarHoverFlyout {
+			d.hideFlyout()
+		}
+		notifySetting("taskbarHoverFlyout", d.cfg.TaskbarHoverFlyout)
 	case menuCmdToggleLock:
 		d.cfg.LockPosition = !d.cfg.LockPosition
 		d.syncWindows(false)
@@ -494,14 +686,6 @@ func (d *desktopUI) showContextMenu(hwnd uintptr) {
 		d.cfg.HideOnFullscreen = !d.cfg.HideOnFullscreen
 		d.syncWindows(false)
 		notifySetting("hideOnFullscreen", d.cfg.HideOnFullscreen)
-	case menuCmdInstallDriver:
-		if d.cb.onInstallDriver != nil {
-			go d.cb.onInstallDriver()
-		}
-	case menuCmdUninstallDriver:
-		if d.cb.onUninstallDriver != nil {
-			go d.cb.onUninstallDriver()
-		}
 	case menuCmdHideAll:
 		d.cfg.ShowFloat = false
 		d.cfg.ShowTaskbar = false
@@ -521,7 +705,7 @@ func monitorWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	}
 
 	if d.taskbarMsgID != 0 && msg == d.taskbarMsgID {
-		// Explorer restarted; reposition taskbar widget after a short beat.
+		d.attachedTrayHwnd = 0
 		d.syncWindows(true)
 		return 0
 	}
@@ -533,9 +717,12 @@ func monitorWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	case wmTimer:
 		if wParam == timerTickID {
 			d.onTimerTick()
+		} else if wParam == timerWatchID {
+			d.onWatchTick()
 		}
 		return 0
 	case wmDisplayChange, wmSettingChange, wmDpiChanged:
+		d.attachedTrayHwnd = 0
 		d.syncWindows(true)
 		return 0
 	case wmLButtonDown:
@@ -567,11 +754,11 @@ func monitorWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		if hwnd == d.floatHwnd && d.dragging {
 			d.dragging = false
 			call(user32Mod, "ReleaseCapture")
-			savePlacementState(d.dataDir, WindowPlacementState{
-				HasPosition: true,
-				X:           d.floatPos.X,
-				Y:           d.floatPos.Y,
-			})
+			st := loadPlacementState(d.dataDir)
+			st.HasPosition = true
+			st.X = d.floatPos.X
+			st.Y = d.floatPos.Y
+			savePlacementState(d.dataDir, st)
 		}
 		return 0
 	case wmLButtonDblClk:
@@ -585,6 +772,7 @@ func monitorWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	case wmDestroy:
 		if hwnd == d.msgHwnd {
 			call(user32Mod, "KillTimer", hwnd, timerTickID)
+			call(user32Mod, "KillTimer", hwnd, timerWatchID)
 			call(user32Mod, "PostQuitMessage", 0)
 		}
 		return 0

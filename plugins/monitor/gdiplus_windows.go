@@ -196,6 +196,27 @@ func (s *layeredSurface) present(hwnd uintptr, pos image.Point) {
 	)
 }
 
+// presentInPlace updates the layered bitmap and size without moving the window,
+// ideal for WS_CHILD | WS_EX_LAYERED windows positioned via SetWindowPos.
+func (s *layeredSurface) presentInPlace(hwnd uintptr) {
+	if s == nil || hwnd == 0 {
+		return
+	}
+	sz := winPoint{int32(s.w), int32(s.h)}
+	src := winPoint{0, 0}
+	blend := [4]byte{0, 0, 255, 1}
+	call(user32Mod, "UpdateLayeredWindow",
+		hwnd, s.screen,
+		0,
+		uintptr(unsafe.Pointer(&sz)),
+		s.memDC,
+		uintptr(unsafe.Pointer(&src)),
+		0,
+		uintptr(unsafe.Pointer(&blend)),
+		2,
+	)
+}
+
 type textPainter struct {
 	surface  *layeredSurface
 	gpBitmap uintptr

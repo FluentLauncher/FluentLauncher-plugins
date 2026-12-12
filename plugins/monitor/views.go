@@ -104,14 +104,15 @@ func (v *viewManager) handleEvent(ctx context.Context, event pluginsdk.ViewEvent
 			return v.renderSession(event.SessionID), nil
 		case "copy-summary":
 			cfg := v.handler.getConfig()
+			str := getStrings(v.handler.getLang())
 			snap, _, _, _ := v.handler.collector.Latest(cfg, false)
-			summary := formatSnapshotSummary(snap, cfg)
+			summary := formatSnapshotSummary(snap, cfg, str)
 			v.mu.Unlock()
 			if host := v.handler.getHost(); host != nil {
 				_ = pluginsdk.WriteClipboardText(ctx, host, summary)
 				_ = pluginsdk.Notify(ctx, host, pluginsdk.Notice{
 					Kind:      "success",
-					Title:     "已复制系统监控摘要",
+					Title:     str.CopiedSummary,
 					ReplaceID: "monitor-copy",
 				})
 			}
@@ -186,7 +187,6 @@ func (v *viewManager) pushUpdates(snap Snapshot) {
 			ctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
 			defer cancel()
 			if err := pluginsdk.UpdateHostView(ctx, host, sid, model); err != nil {
-				// If view session is gone on host, drop it locally.
 				if strings.Contains(strings.ToLower(err.Error()), "session") {
 					v.close(sid)
 				}
@@ -196,59 +196,61 @@ func (v *viewManager) pushUpdates(snap Snapshot) {
 }
 
 func (v *viewManager) buildModel(sess *viewSession, cfg Config, snap Snapshot) pluginsdk.ViewModel {
-	floatLabel := "显示悬浮窗"
+	lang := v.handler.getLang()
+	str := getStrings(lang)
+	floatLabel := str.BtnShowFloat
 	if cfg.ShowFloat {
-		floatLabel = "隐藏悬浮窗"
+		floatLabel = str.BtnHideFloat
 	}
-	tbLabel := "开启任务栏"
+	tbLabel := str.BtnShowTaskbar
 	if cfg.ShowTaskbar {
-		tbLabel = "关闭任务栏"
+		tbLabel = str.BtnHideTaskbar
 	}
 
 	vm := pluginsdk.ViewModel{
 		ViewID:     viewIDDashboard,
-		Title:      "系统监控仪表盘",
-		Subtitle:   fmt.Sprintf("已运行 %s · 风格：%s", FormatUptime(snap.Uptime), StyleLabel(cfg.FloatStyle)),
+		Title:      str.DashTitle,
+		Subtitle:   fmt.Sprintf("%s · %s", FormatUptime(snap.Uptime), StyleLabelLang(cfg.FloatStyle, lang)),
 		Layout:     pluginsdk.ViewLayoutCard,
 		Detachable: true,
-		StatusText: fmt.Sprintf("每 %dms 自动刷新 · %s", cfg.RefreshMs, snap.Timestamp.Format("15:04:05")),
+		StatusText: fmt.Sprintf("%dms · %s", cfg.RefreshMs, snap.Timestamp.Format("15:04:05")),
 		Tabs: []pluginsdk.ViewTab{
-			{ID: tabOverview, Title: "概览"},
-			{ID: tabProcesses, Title: "进程排行"},
-			{ID: tabNetwork, Title: "网络与磁盘"},
-			{ID: tabSensors, Title: "硬件与传感器"},
+			{ID: tabOverview, Title: str.TabOverview},
+			{ID: tabProcesses, Title: str.TabProcesses},
+			{ID: tabNetwork, Title: str.TabNetwork},
+			{ID: tabSensors, Title: str.TabSensors},
 		},
 		ActiveTab: sess.activeTab,
 		HeaderActions: []pluginsdk.ViewButton{
 			{ID: "toggle-float", Title: floatLabel},
 			{ID: "toggle-taskbar", Title: tbLabel},
-			{ID: "cycle-style", Title: "切换风格"},
+			{ID: "cycle-style", Title: str.BtnCycleStyle},
 		},
 		FooterActions: []pluginsdk.ViewButton{
-			{ID: "copy-summary", Title: "复制摘要"},
-			{ID: "open-taskmgr", Title: "任务管理器"},
-			{ID: "open-resmon", Title: "资源监视器"},
-			{ID: "refresh", Title: "立即刷新"},
+			{ID: "copy-summary", Title: str.BtnCopySummary},
+			{ID: "open-taskmgr", Title: str.BtnTaskMgr},
+			{ID: "open-resmon", Title: str.BtnResMon},
+			{ID: "refresh", Title: str.BtnRefresh},
 		},
 	}
 
 	switch sess.activeTab {
 	case tabProcesses:
-		vm.Blocks = buildProcessBlocks(sess, snap)
+		vm.Blocks = buildProcessBlocks(sess, snap, str)
 	case tabNetwork:
-		vm.Blocks = buildNetworkDiskBlocks(cfg, snap)
+		vm.Blocks = buildNetworkDiskBlocks(cfg, snap, str)
 	case tabSensors:
-		vm.Blocks = buildSensorBlocks(snap)
+		vm.Blocks = buildSensorBlocks(snap, str)
 	default:
-		vm.Blocks = buildOverviewBlocks(cfg, snap)
+		vm.Blocks = buildOverviewBlocks(cfg, snap, str)
 	}
 	return vm
 }
 
-func buildOverviewBlocks(cfg Config, snap Snapshot) []pluginsdk.ViewBlock {
+func buildOverviewBlocks(cfg Config, snap Snapshot, str uiStrings) []pluginsdk.ViewBlock {
 	badges := []string{
 		fmt.Sprintf("CPU %.1f%%", snap.CPU.UsagePercent),
-		fmt.Sprintf("内存 %.1f%%", snap.Mem.UsagePercent),
+		fmt.Sprintf("%s %.1f%%", str.Mem, snap.Mem.UsagePercent),
 	}
 	if snap.GPU.Available {
 		badges = append(badges, fmt.Sprintf("GPU %.0f%%", snap.GPU.Primary.UsagePercent))
@@ -258,31 +260,34 @@ func buildOverviewBlocks(cfg Config, snap Snapshot) []pluginsdk.ViewBlock {
 		"↑ "+FormatRate(snap.Net.UpBps, cfg.NetUnit),
 	)
 
-	cpuDetail := fmt.Sprintf("总占用 %.1f%% · %d 逻辑核心 · %d 进程 / %d 线程",
+	cpuDetail := fmt.Sprintf("%.1f%% · %d Cores · %d Procs / %d Threads",
 		snap.CPU.UsagePercent, snap.CPU.LogicalCores, snap.CPU.ProcessCount, snap.CPU.ThreadCount)
 	if snap.CPU.CurrentMHz > 0 {
-		cpuDetail += fmt.Sprintf("\n当前频率：%s（基准 %s）", FormatGHz(snap.CPU.CurrentMHz), FormatGHz(snap.CPU.MaxMHz))
+		cpuDetail += fmt.Sprintf("\n%s (Base %s)", FormatGHz(snap.CPU.CurrentMHz), FormatGHz(snap.CPU.MaxMHz))
 	}
 	if snap.Temp.HasCPUTemp {
-		cpuDetail += fmt.Sprintf(" · 温度：%.1f°C（%s）", snap.Temp.CPUTempC, snap.Temp.CPUTempSource)
+		cpuDetail += fmt.Sprintf(" · %.1f°C (%s)", snap.Temp.CPUTempC, snap.Temp.CPUTempSource)
+	}
+	if snap.Temp.HasCPUPower && snap.Temp.CPUPowerW >= 1 {
+		cpuDetail += fmt.Sprintf(" · %.1fW", snap.Temp.CPUPowerW)
 	}
 
-	memDetail := fmt.Sprintf("物理内存：%s / %s（%.1f%%），可用 %s\n已提交（含虚拟内存）：%s / %s",
+	memDetail := fmt.Sprintf("%s / %s (%.1f%%) · Free %s\nCommit: %s / %s",
 		FormatBytes(snap.Mem.UsedBytes), FormatBytes(snap.Mem.TotalBytes), snap.Mem.UsagePercent,
 		FormatBytes(snap.Mem.AvailBytes), FormatBytes(snap.Mem.CommitUsed), FormatBytes(snap.Mem.CommitLimit))
 
 	blocks := []pluginsdk.ViewBlock{
 		{Kind: "badges", Badges: badges},
-		{Kind: "section", Title: "处理器 (CPU)", Text: cpuDetail, Selectable: true},
-		{Kind: "section", Title: "内存 (RAM)", Text: memDetail, Selectable: true},
+		{Kind: "section", Title: str.CPU, Text: cpuDetail, Selectable: true},
+		{Kind: "section", Title: str.Mem, Text: memDetail, Selectable: true},
 	}
 
 	if snap.GPU.Available {
 		var lines []string
 		for _, g := range snap.GPU.Adapters {
-			line := fmt.Sprintf("%s：占用 %.0f%%", g.Name, g.UsagePercent)
+			line := fmt.Sprintf("%s: %.0f%%", g.Name, g.UsagePercent)
 			if g.VRAMTotal > 0 {
-				line += fmt.Sprintf(" · 显存 %s / %s", FormatBytes(g.VRAMUsed), FormatBytes(g.VRAMTotal))
+				line += fmt.Sprintf(" · VRAM %s / %s", FormatBytes(g.VRAMUsed), FormatBytes(g.VRAMTotal))
 			}
 			if g.HasTemp {
 				line += fmt.Sprintf(" · %.0f°C", g.TempC)
@@ -291,75 +296,66 @@ func buildOverviewBlocks(cfg Config, snap Snapshot) []pluginsdk.ViewBlock {
 				line += fmt.Sprintf(" · %.1fW", g.PowerW)
 			}
 			if g.HasFan {
-				line += fmt.Sprintf(" · 风扇 %.0f%%", g.FanPercent)
+				line += fmt.Sprintf(" · %s %.0f%%", str.Fan, g.FanPercent)
 			}
 			lines = append(lines, line)
 		}
 		blocks = append(blocks, pluginsdk.ViewBlock{
 			Kind:       "section",
-			Title:      "图形处理器 (GPU)",
+			Title:      str.GPU,
 			Text:       strings.Join(lines, "\n"),
 			Selectable: true,
 		})
 	}
 
-	netDetail := fmt.Sprintf("当前速度：下行 %s · 上行 %s\n今日累计：下载 %s · 上传 %s\n本次会话：下载 %s · 上传 %s",
+	netDetail := fmt.Sprintf("↓ %s · ↑ %s\n%s: ↓ %s · ↑ %s\nSession: ↓ %s · ↑ %s",
 		FormatRate(snap.Net.DownBps, cfg.NetUnit), FormatRate(snap.Net.UpBps, cfg.NetUnit),
-		FormatBytes(snap.Net.TodayDownBytes), FormatBytes(snap.Net.TodayUpBytes),
+		str.Today, FormatBytes(snap.Net.TodayDownBytes), FormatBytes(snap.Net.TodayUpBytes),
 		FormatBytes(snap.Net.SessionDown), FormatBytes(snap.Net.SessionUp))
 	if snap.Net.ActiveAdapter != "" {
-		netDetail += "\n主力网卡：" + snap.Net.ActiveAdapter
+		netDetail += "\nNIC: " + snap.Net.ActiveAdapter
 	}
-	blocks = append(blocks, pluginsdk.ViewBlock{Kind: "section", Title: "网络流量", Text: netDetail, Selectable: true})
+	blocks = append(blocks, pluginsdk.ViewBlock{Kind: "section", Title: str.Net, Text: netDetail, Selectable: true})
 
 	if snap.Power.HasBattery {
-		pText := fmt.Sprintf("电量 %s", batteryStatusLabel(snap.Power))
+		pText := batteryStatusLabel(snap.Power, str)
 		if snap.Power.RemainingSec > 0 {
-			pText += fmt.Sprintf(" · 预估剩余 %s", FormatUptime(time.Duration(snap.Power.RemainingSec)*time.Second))
+			pText += fmt.Sprintf(" · %s", FormatUptime(time.Duration(snap.Power.RemainingSec)*time.Second))
 		}
-		blocks = append(blocks, pluginsdk.ViewBlock{Kind: "section", Title: "电池", Text: pText})
-	}
-	if !snap.Temp.PawnIOActive && !snap.Temp.HasCPUTemp {
-		blocks = append(blocks, pluginsdk.ViewBlock{
-			Kind:  "buttons",
-			Title: "启用 CPU 温度与功耗监测",
-			Buttons: []pluginsdk.ViewButton{
-				{ID: "install-driver", Title: "一键安装 CPU 温度驱动 (PawnIO)"},
-			},
-		})
+		blocks = append(blocks, pluginsdk.ViewBlock{Kind: "section", Title: str.Battery, Text: pText})
 	}
 	return blocks
 }
 
-func buildProcessBlocks(sess *viewSession, snap Snapshot) []pluginsdk.ViewBlock {
+func buildProcessBlocks(sess *viewSession, snap Snapshot, str uiStrings) []pluginsdk.ViewBlock {
 	list := snap.TopCPU
-	title := "CPU 占用 Top 8 进程"
+	title := "Top 8 · CPU"
 	if sess.sortBy == "mem" {
 		list = snap.TopMem
-		title = "内存占用 Top 8 进程"
+		title = "Top 8 · " + str.Mem
 	}
 	var lines []string
 	for i, p := range list {
-		lines = append(lines, fmt.Sprintf("%d. %-24s  PID %-6d  CPU %5.1f%%  内存 %s",
-			i+1, p.Name, p.PID, p.CPUPercent, FormatBytes(p.MemBytes)))
+		lines = append(lines, fmt.Sprintf("%d. %-24s  PID %-6d  CPU %5.1f%%  %s %s",
+			i+1, p.Name, p.PID, p.CPUPercent, str.Mem, FormatBytes(p.MemBytes)))
 	}
 	body := strings.Join(lines, "\n")
 	if body == "" {
-		body = "正在采集进程采样差值，请等待 1 秒..."
+		body = "..."
 	}
 	return []pluginsdk.ViewBlock{
 		{
 			Kind: "buttons",
 			Buttons: []pluginsdk.ViewButton{
-				{ID: "sort-cpu", Title: "按 CPU 排序"},
-				{ID: "sort-mem", Title: "按内存排序"},
+				{ID: "sort-cpu", Title: str.BtnSortCPU},
+				{ID: "sort-mem", Title: str.BtnSortMem},
 			},
 		},
 		{Kind: "section", Title: title, Text: body, Selectable: true},
 	}
 }
 
-func buildNetworkDiskBlocks(cfg Config, snap Snapshot) []pluginsdk.ViewBlock {
+func buildNetworkDiskBlocks(cfg Config, snap Snapshot, str uiStrings) []pluginsdk.ViewBlock {
 	var nicLines []string
 	for _, a := range snap.Net.Adapters {
 		mark := " "
@@ -376,12 +372,12 @@ func buildNetworkDiskBlocks(cfg Config, snap Snapshot) []pluginsdk.ViewBlock {
 			a.Description))
 	}
 	if len(nicLines) == 0 {
-		nicLines = append(nicLines, "未检测到已连接的物理网卡")
+		nicLines = append(nicLines, "-")
 	}
 
-	diskHeader := fmt.Sprintf("总读取 %s · 总写入 %s · 活动时间 %.0f%%",
-		FormatRate(snap.Disk.ReadBps, NetUnitAuto),
-		FormatRate(snap.Disk.WriteBps, NetUnitAuto),
+	diskHeader := fmt.Sprintf("%s %s · %s %s · %.0f%%",
+		str.ReadShort, FormatRate(snap.Disk.ReadBps, NetUnitAuto),
+		str.WriteShort, FormatRate(snap.Disk.WriteBps, NetUnitAuto),
 		snap.Disk.ActivePct)
 	var driveLines []string
 	for _, d := range snap.Disk.Drives {
@@ -389,75 +385,67 @@ func buildNetworkDiskBlocks(cfg Config, snap Snapshot) []pluginsdk.ViewBlock {
 		if d.Label != "" {
 			name += " (" + d.Label + ")"
 		}
-		driveLines = append(driveLines, fmt.Sprintf("%-18s 已用 %.0f%% · 剩余 %s / 共 %s",
-			name, d.UsedPct, FormatBytes(d.FreeBytes), FormatBytes(d.Total)))
+		driveLines = append(driveLines, fmt.Sprintf("%-18s %.0f%% · %s %s / %s",
+			name, d.UsedPct, str.DiskFreeLabel, FormatBytes(d.FreeBytes), FormatBytes(d.Total)))
 	}
 
 	return []pluginsdk.ViewBlock{
-		{Kind: "section", Title: "活跃网络适配器", Text: strings.Join(nicLines, "\n"), Selectable: true},
-		{Kind: "section", Title: "磁盘吞吐与卷空间", Text: diskHeader + "\n\n" + strings.Join(driveLines, "\n"), Selectable: true},
+		{Kind: "section", Title: str.Net, Text: strings.Join(nicLines, "\n"), Selectable: true},
+		{Kind: "section", Title: str.Disk, Text: diskHeader + "\n\n" + strings.Join(driveLines, "\n"), Selectable: true},
 	}
 }
 
-func buildSensorBlocks(snap Snapshot) []pluginsdk.ViewBlock {
+func buildSensorBlocks(snap Snapshot, str uiStrings) []pluginsdk.ViewBlock {
 	var lines []string
 	if snap.Temp.HasGPUTemp {
-		lines = append(lines, fmt.Sprintf("GPU 温度：%.1f°C（来源：%s）", snap.Temp.GPUTempC, snap.Temp.GPUTempSource))
-	} else {
-		lines = append(lines, "GPU 温度：当前显卡驱动未提供免驱温度接口")
+		lines = append(lines, fmt.Sprintf("GPU: %.1f°C (%s)", snap.Temp.GPUTempC, snap.Temp.GPUTempSource))
 	}
 	if snap.Temp.HasCPUTemp {
-		lines = append(lines, fmt.Sprintf("CPU 温度：%.1f°C（来源：%s）", snap.Temp.CPUTempC, snap.Temp.CPUTempSource))
+		lines = append(lines, fmt.Sprintf("CPU: %.1f°C (%s)", snap.Temp.CPUTempC, snap.Temp.CPUTempSource))
 	} else {
-		lines = append(lines, "CPU 温度：尚未启用（点击下方按钮一键安装 PawnIO 驱动即可直读）")
+		lines = append(lines, "CPU: --")
 	}
 	if snap.Temp.HasCPUPower {
 		src := "PawnIO"
 		if snap.Temp.HWiNFOActive && !snap.Temp.PawnIOActive {
 			src = "HWiNFO64"
 		}
-		lines = append(lines, fmt.Sprintf("CPU 封装功耗：%.1f W（%s）", snap.Temp.CPUPowerW, src))
+		lines = append(lines, fmt.Sprintf("CPU Power: %.1f W (%s)", snap.Temp.CPUPowerW, src))
 	}
 	if snap.Temp.HasNVMeTemp {
-		lines = append(lines, fmt.Sprintf("固态硬盘温度：%.0f°C（%s）", snap.Temp.NVMeTempC, snap.Temp.NVMeName))
+		lines = append(lines, fmt.Sprintf("SSD: %.0f°C (%s)", snap.Temp.NVMeTempC, snap.Temp.NVMeName))
 	}
 	if snap.Temp.HasCPUFan {
-		lines = append(lines, fmt.Sprintf("CPU 风扇：%.0f RPM（HWiNFO64）", snap.Temp.CPUFanRPM))
+		lines = append(lines, fmt.Sprintf("%s: %.0f RPM (HWiNFO64)", str.Fan, snap.Temp.CPUFanRPM))
 	}
 
-	pawnStatus := "PawnIO 驱动与采集服务：未安装"
 	var driverButtons []pluginsdk.ViewButton
+	var statusLine string
 	if snap.Temp.PawnIOActive {
-		pawnStatus = "PawnIO 驱动与采集服务：运行中（已支持免 UAC 读取 CPU 温度与功耗）"
+		statusLine = "PawnIO: Active"
 		driverButtons = []pluginsdk.ViewButton{
-			{ID: "uninstall-driver", Title: "卸载 CPU 温度驱动与服务"},
-			{ID: "install-driver", Title: "重新安装 / 修复驱动"},
+			{ID: "uninstall-driver", Title: str.BtnUninstallDriver},
+			{ID: "install-driver", Title: str.BtnReinstallDriver},
 		}
 	} else if snap.Temp.PawnIODetected {
-		pawnStatus = "PawnIO 驱动：已安装，但只读采集服务尚未启动"
+		statusLine = "PawnIO: Installed (service stopped)"
 		driverButtons = []pluginsdk.ViewButton{
-			{ID: "install-driver", Title: "一键启动 CPU 温度采集服务"},
-			{ID: "uninstall-driver", Title: "卸载驱动与服务"},
+			{ID: "install-driver", Title: str.BtnStartService},
+			{ID: "uninstall-driver", Title: str.BtnUninstallDriver},
 		}
 	} else {
+		statusLine = "PawnIO: Not installed"
 		driverButtons = []pluginsdk.ViewButton{
-			{ID: "install-driver", Title: "一键安装 CPU 温度驱动 (PawnIO)"},
+			{ID: "install-driver", Title: str.BtnInstallDriver},
 		}
 	}
-
-	bridgeStatus := "HWiNFO64 共享内存：未运行"
 	if snap.Temp.HWiNFOActive {
-		bridgeStatus = "HWiNFO64 共享内存：已连接"
+		statusLine += " · HWiNFO64: Connected"
 	}
 
 	return []pluginsdk.ViewBlock{
-		{Kind: "section", Title: "实时温度与功耗传感器", Text: strings.Join(lines, "\n"), Selectable: true},
-		{Kind: "buttons", Title: "CPU 温度驱动管理", Buttons: driverButtons},
-		{
-			Kind:  "callout",
-			Tone:  "info",
-			Title: "驱动与传感器说明",
-			Text:  pawnStatus + "\n" + bridgeStatus + "\n\n插件内嵌官方签名版 PawnIO（兼容 Windows 11 内存完整性 HVCI）与 Intel/AMD 签名模块。点击一键安装仅弹一次 UAC，安装后自动注册轻量本地只读采集服务，后续开机免 UAC 直接读取 CPU 封装温度与功耗；随时可一键完整卸载。",
-		},
+		{Kind: "section", Title: str.TabSensors, Text: strings.Join(lines, "\n"), Selectable: true},
+		{Kind: "buttons", Title: "PawnIO", Buttons: driverButtons},
+		{Kind: "callout", Tone: "info", Title: statusLine, Text: str.DriverReadyMsg},
 	}
 }

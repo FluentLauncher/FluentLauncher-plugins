@@ -69,6 +69,9 @@ type englishPlugin struct {
 
 	viewsMu sync.Mutex
 	views   map[string]*viewSessionState
+
+	settingsViewsMu sync.Mutex
+	settingsViews   map[string]*settingsViewSession
 }
 
 func newEnglishPlugin() *englishPlugin {

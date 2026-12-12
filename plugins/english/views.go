@@ -135,6 +135,9 @@ func (p *englishPlugin) findSession(sessionID string) *viewSessionState {
 
 // OpenView implements pluginsdk.ViewHandler.
 func (p *englishPlugin) OpenView(ctx context.Context, req pluginsdk.ViewOpenRequest) (pluginsdk.ViewModel, error) {
+	if req.ViewID == viewIDSettings {
+		return p.openSettingsView(ctx, req)
+	}
 	cfg := p.currentConfig(ctx)
 	prefs := p.userPrefs()
 	s := p.getOrCreateSession(req.SessionID)
@@ -206,6 +209,9 @@ func (p *englishPlugin) OpenView(ctx context.Context, req pluginsdk.ViewOpenRequ
 
 // HandleViewEvent implements pluginsdk.ViewHandler.
 func (p *englishPlugin) HandleViewEvent(ctx context.Context, ev pluginsdk.ViewEvent) (pluginsdk.ViewEventResult, error) {
+	if ev.ViewID == viewIDSettings || p.findSettingsSession(ev.SessionID) != nil {
+		return p.handleSettingsViewEvent(ctx, ev)
+	}
 	s := p.findSession(ev.SessionID)
 	if s == nil {
 		return pluginsdk.ViewEventResult{Close: true}, nil
@@ -332,6 +338,9 @@ func (p *englishPlugin) HandleViewEvent(ctx context.Context, ev pluginsdk.ViewEv
 
 // CloseView implements pluginsdk.ViewHandler.
 func (p *englishPlugin) CloseView(_ context.Context, req pluginsdk.ViewCloseRequest) error {
+	if p.closeSettingsSession(req.SessionID) {
+		return nil
+	}
 	p.viewsMu.Lock()
 	s := p.views[req.SessionID]
 	delete(p.views, req.SessionID)

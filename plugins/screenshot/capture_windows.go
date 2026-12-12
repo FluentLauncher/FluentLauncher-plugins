@@ -32,9 +32,9 @@ func captureScreen(bounds image.Rectangle) (*image.RGBA, error) {
 	mem := call(gdi32, "CreateCompatibleDC", dc)
 	defer call(gdi32, "DeleteDC", mem)
 	header := bitmapHeader{Size: 40, Width: int32(bounds.Dx()), Height: -int32(bounds.Dy()), Planes: 1, Bits: 32}
-	var address uintptr
-	bmp := call(gdi32, "CreateDIBSection", dc, ptr(&header), 0, ptr(&address), 0, 0)
-	if bmp == 0 {
+	var bits unsafe.Pointer
+	bmp := call(gdi32, "CreateDIBSection", dc, ptr(&header), 0, ptr(&bits), 0, 0)
+	if bmp == 0 || bits == nil {
 		return nil, errors.New("无法分配桌面快照")
 	}
 	defer call(gdi32, "DeleteObject", bmp)
@@ -46,11 +46,10 @@ func captureScreen(bounds image.Rectangle) (*image.RGBA, error) {
 	}
 	call(gdi32, "GdiFlush")
 	img := image.NewRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
-	if err := windows.ReadProcessMemory(windows.CurrentProcess(), address, &img.Pix[0], uintptr(len(img.Pix)), nil); err != nil {
-		return nil, err
-	}
-	for i := 0; i < len(img.Pix); i += 4 {
-		img.Pix[i], img.Pix[i+2], img.Pix[i+3] = img.Pix[i+2], img.Pix[i], 255
+	src := unsafe.Slice((*byte)(bits), len(img.Pix))
+	dst := img.Pix
+	for i := 0; i < len(dst); i += 4 {
+		dst[i], dst[i+1], dst[i+2], dst[i+3] = src[i+2], src[i+1], src[i], 255
 	}
 	return img, nil
 }

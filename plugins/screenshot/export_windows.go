@@ -68,10 +68,7 @@ func comRelease(object uintptr) {
 	if object == 0 {
 		return
 	}
-	var table, method uintptr
-	if nativeRead(object, &table) == nil && nativeRead(table+2*unsafe.Sizeof(uintptr(0)), &method) == nil {
-		callAddress(method, object)
-	}
+	comCall(object, 2)
 }
 
 type dropSource struct{ Vtable *[5]uintptr }

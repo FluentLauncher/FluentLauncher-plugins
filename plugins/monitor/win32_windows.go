@@ -5,7 +5,9 @@ package main
 import (
 	"image"
 	"math"
+	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/FluentLauncher/FluentLauncher-plugins/sdk"
@@ -19,11 +21,29 @@ var (
 	dwmapiMod  = windows.NewLazySystemDLL("dwmapi.dll")
 	shell32Mod = windows.NewLazySystemDLL("shell32.dll")
 	uxthemeMod = windows.NewLazySystemDLL("uxtheme.dll")
+
+	procCache sync.Map
 )
 
+type procKey struct {
+	dll  *windows.LazyDLL
+	name string
+}
+
 func call(dll *windows.LazyDLL, name string, args ...uintptr) uintptr {
-	p := dll.NewProc(name)
-	if p.Find() != nil {
+	key := procKey{dll: dll, name: name}
+	var p *windows.LazyProc
+	if cached, ok := procCache.Load(key); ok {
+		p = cached.(*windows.LazyProc)
+	} else {
+		p = dll.NewProc(name)
+		if p.Find() != nil {
+			procCache.Store(key, (*windows.LazyProc)(nil))
+			return 0
+		}
+		procCache.Store(key, p)
+	}
+	if p == nil {
 		return 0
 	}
 	r0, _, _ := p.Call(args...)
@@ -311,6 +331,59 @@ type appBarData struct {
 	LParam           uintptr
 }
 
+var (
+	taskbarPrefMu        sync.Mutex
+	taskbarPrefAt        time.Time
+	taskbarPrefDark      = true
+	taskbarPrefCentered  = true
+	taskbarPrefAutoHide  bool
+	taskbarPrefAutoHwnd  uintptr
+)
+
+func invalidateTaskbarPrefCache() {
+	taskbarPrefMu.Lock()
+	taskbarPrefAt = time.Time{}
+	taskbarPrefMu.Unlock()
+}
+
+func readTaskbarPrefs(hwnd uintptr) (dark, centered, autoHide bool) {
+	now := time.Now()
+	taskbarPrefMu.Lock()
+	if !taskbarPrefAt.IsZero() && taskbarPrefAutoHwnd == hwnd && now.Sub(taskbarPrefAt) < 5*time.Second {
+		dark, centered, autoHide = taskbarPrefDark, taskbarPrefCentered, taskbarPrefAutoHide
+		taskbarPrefMu.Unlock()
+		return dark, centered, autoHide
+	}
+	taskbarPrefMu.Unlock()
+
+	dark = true
+	if k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, registry.QUERY_VALUE); err == nil {
+		if v, _, err := k.GetIntegerValue("SystemUsesLightTheme"); err == nil {
+			dark = v == 0
+		}
+		_ = k.Close()
+	}
+	centered = true
+	if k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`, registry.QUERY_VALUE); err == nil {
+		if v, _, err := k.GetIntegerValue("TaskbarAl"); err == nil {
+			centered = v != 0
+		}
+		_ = k.Close()
+	}
+	abd := appBarData{CBSize: uint32(unsafe.Sizeof(appBarData{})), HWnd: hwnd}
+	state := call(shell32Mod, "SHAppBarMessage", abmGetState, uintptr(unsafe.Pointer(&abd)))
+	autoHide = (state & absAutoHide) != 0
+
+	taskbarPrefMu.Lock()
+	taskbarPrefAt = now
+	taskbarPrefAutoHwnd = hwnd
+	taskbarPrefDark = dark
+	taskbarPrefCentered = centered
+	taskbarPrefAutoHide = autoHide
+	taskbarPrefMu.Unlock()
+	return dark, centered, autoHide
+}
+
 func probeTaskbar() taskbarLayout {
 	var out taskbarLayout
 	clsTray, _ := windows.UTF16PtrFromString("Shell_TrayWnd")
@@ -330,23 +403,8 @@ func probeTaskbar() taskbarLayout {
 	out.scale = uiScaleForWindow(hwnd)
 	out.valid = true
 
-	// Detect system taskbar dark/light theme via SystemUsesLightTheme.
-	out.dark = true
-	if k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, registry.QUERY_VALUE); err == nil {
-		if v, _, err := k.GetIntegerValue("SystemUsesLightTheme"); err == nil {
-			out.dark = v == 0
-		}
-		_ = k.Close()
-	}
-
-	// Detect Windows 11 taskbar alignment: 1 = center (default), 0 = left.
-	out.centered = true
-	if k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`, registry.QUERY_VALUE); err == nil {
-		if v, _, err := k.GetIntegerValue("TaskbarAl"); err == nil {
-			out.centered = v != 0
-		}
-		_ = k.Close()
-	}
+	var autoHide bool
+	out.dark, out.centered, autoHide = readTaskbarPrefs(hwnd)
 
 	// Find TrayNotifyWnd on the right side of the taskbar.
 	clsNotify, _ := windows.UTF16PtrFromString("TrayNotifyWnd")
@@ -359,9 +417,7 @@ func probeTaskbar() taskbarLayout {
 	}
 
 	// Check if taskbar is auto-hidden and currently off-screen.
-	abd := appBarData{CBSize: uint32(unsafe.Sizeof(appBarData{})), HWnd: hwnd}
-	state := call(shell32Mod, "SHAppBarMessage", abmGetState, uintptr(unsafe.Pointer(&abd)))
-	if (state & absAutoHide) != 0 {
+	if autoHide {
 		mon := call(user32Mod, "MonitorFromWindow", hwnd, monitorDefaultNear)
 		var mi monitorInfo
 		mi.Size = uint32(unsafe.Sizeof(mi))

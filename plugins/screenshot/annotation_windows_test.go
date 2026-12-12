@@ -11,8 +11,7 @@ import (
 	"runtime"
 	"testing"
 	"time"
-
-	"golang.org/x/sys/windows"
+	"unsafe"
 )
 
 func TestAnnotationOutputAndHistory(t *testing.T) {
@@ -172,10 +171,7 @@ func TestNativeCaptureToolbarAndMaterial(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw := make([]byte, b.width*b.height*4)
-		if err := windows.ReadProcessMemory(windows.CurrentProcess(), b.address, &raw[0], uintptr(len(raw)), nil); err != nil {
-			t.Fatal(err)
-		}
+		raw := append([]byte(nil), unsafe.Slice((*byte)(b.bits), b.width*b.height*4)...)
 		b.close()
 		translucent, opaque := 0, 0
 		for i := 3; i < len(raw); i += 4 {

@@ -237,17 +237,15 @@ func (p *Peer) write(msg message) error {
 	if len(payload) > MaxMessageBytes {
 		return errors.New("RPC frame exceeds 4 MiB")
 	}
+	frame := make([]byte, 4+len(payload))
+	binary.BigEndian.PutUint32(frame[:4], uint32(len(payload)))
+	copy(frame[4:], payload)
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
 	if p.ctx.Err() != nil {
 		return io.EOF
 	}
-	var header [4]byte
-	binary.BigEndian.PutUint32(header[:], uint32(len(payload)))
-	if _, err := p.output.Write(header[:]); err != nil {
-		return err
-	}
-	_, err = p.output.Write(payload)
+	_, err = p.output.Write(frame)
 	return err
 }
 

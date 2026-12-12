@@ -11,13 +11,30 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// comCall invokes a COM method by its vtable index and returns the HRESULT.
+type comVtblObj struct {
+	vtbl *[64]uintptr
+}
+
+// comCall invokes a COM method directly through its in-process vtable without
+// ReadProcessMemory syscalls or slice heap allocations.
 func comCall(object uintptr, index int, args ...any) int32 {
-	var table, method uintptr
-	if object == 0 || nativeRead(object, &table) != nil || nativeRead(table+uintptr(index)*unsafe.Sizeof(table), &method) != nil {
+	if object == 0 || index < 0 || index >= 64 {
 		return -2147467261 // E_POINTER
 	}
-	return int32(callAddress(method, append([]any{object}, args...)...))
+	o := *(**comVtblObj)(unsafe.Pointer(&object))
+	if o == nil || o.vtbl == nil {
+		return -2147467261
+	}
+	var stack [12]any
+	var all []any
+	if 1+len(args) <= len(stack) {
+		all = stack[:1+len(args)]
+	} else {
+		all = make([]any, 1+len(args))
+	}
+	all[0] = object
+	copy(all[1:], args)
+	return int32(callAddress(o.vtbl[index], all...))
 }
 
 func mustGUID(value string) windows.GUID {
@@ -104,7 +121,7 @@ func openWASAPI(loopback bool) (audioSource, error) {
 func (c *wasapiCapture) read(dst []int16) []int16 {
 	for !c.failed {
 		var frames, flags uint32
-		var data uintptr
+		var data unsafe.Pointer
 		hr := comCall(c.capture, 5, ptr(&frames)) // GetNextPacketSize
 		if hr >= 0 && frames == 0 {
 			break
@@ -121,10 +138,18 @@ func (c *wasapiCapture) read(dst []int16) []int16 {
 		if hr != 0 || frames == 0 { // AUDCLNT_S_BUFFER_EMPTY
 			break
 		}
+		n := int(frames) * 2
+		if cap(dst)-len(dst) < n {
+			grown := make([]int16, len(dst), max(len(dst)+n, cap(dst)*2))
+			copy(grown, dst)
+			dst = grown
+		}
 		start := len(dst)
-		dst = append(dst, make([]int16, frames*2)...)
-		if flags&2 == 0 { // not AUDCLNT_BUFFERFLAGS_SILENT
-			_ = windows.ReadProcessMemory(windows.CurrentProcess(), data, (*byte)(unsafe.Pointer(&dst[start])), uintptr(frames)*4, nil)
+		dst = dst[:start+n]
+		if flags&2 == 0 && data != nil { // not AUDCLNT_BUFFERFLAGS_SILENT
+			copy(dst[start:], unsafe.Slice((*int16)(data), n))
+		} else {
+			clear(dst[start:])
 		}
 		comCall(c.capture, 4, frames) // ReleaseBuffer
 	}

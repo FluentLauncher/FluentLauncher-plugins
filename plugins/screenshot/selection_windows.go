@@ -65,6 +65,13 @@ type selectionWindow struct {
 	panelCache                 *bitmap
 	panelBounds                image.Rectangle
 	paintBuffer                paintBuffer
+	textSizeCache              map[textMeasureKey]image.Point
+}
+
+type textMeasureKey struct {
+	text       string
+	fontHeight int
+	maxWidth   int
 }
 
 func (d *desktop) openSelection(img *image.RGBA, bounds image.Rectangle, preferPin bool, focus uintptr) error {
@@ -72,11 +79,7 @@ func (d *desktop) openSelection(img *image.RGBA, bounds image.Rectangle, preferP
 	if err != nil {
 		return err
 	}
-	dim := image.NewRGBA(img.Bounds())
-	for i := 0; i < len(img.Pix); i += 4 {
-		dim.Pix[i], dim.Pix[i+1], dim.Pix[i+2], dim.Pix[i+3] = uint8(uint16(img.Pix[i])*3/5), uint8(uint16(img.Pix[i+1])*3/5), uint8(uint16(img.Pix[i+2])*3/5), 255
-	}
-	dimBitmap, err := newBitmap(dim)
+	dimBitmap, err := newDimmedBitmap(img)
 	if err != nil {
 		b.close()
 		return err

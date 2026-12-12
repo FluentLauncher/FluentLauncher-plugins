@@ -119,6 +119,7 @@ type layeredSurface struct {
 	screen uintptr
 	memDC  uintptr
 	oldBmp uintptr
+	tp     *textPainter
 }
 
 func newLayeredSurface(w, h int) (*layeredSurface, error) {
@@ -154,6 +155,10 @@ func newLayeredSurface(w, h int) (*layeredSurface, error) {
 func (s *layeredSurface) close() {
 	if s == nil {
 		return
+	}
+	if s.tp != nil {
+		s.tp.dispose()
+		s.tp = nil
 	}
 	if s.memDC != 0 {
 		if s.oldBmp != 0 {
@@ -222,6 +227,7 @@ type textPainter struct {
 	gpBitmap uintptr
 	graphics uintptr
 	fonts    map[fontKey]uintptr
+	brushes  map[uint32]uintptr
 	formats  [3]uintptr // near, center, far
 }
 
@@ -231,7 +237,15 @@ type fontKey struct {
 	weight int32
 }
 
+// beginText lazily initializes and reuses the surface's persistent GDI+ context,
+// fonts, string formats, and solid brushes across frames until surface.close().
 func (s *layeredSurface) beginText() *textPainter {
+	if s == nil {
+		return nil
+	}
+	if s.tp != nil {
+		return s.tp
+	}
 	var gpBmp, gpGfx uintptr
 	r0, _, _ := procGdipCreateBitmapFromScan0.Call(
 		uintptr(s.w), uintptr(s.h), uintptr(s.w*4),
@@ -251,7 +265,8 @@ func (s *layeredSurface) beginText() *textPainter {
 		surface:  s,
 		gpBitmap: gpBmp,
 		graphics: gpGfx,
-		fonts:    make(map[fontKey]uintptr),
+		fonts:    make(map[fontKey]uintptr, 8),
+		brushes:  make(map[uint32]uintptr, 16),
 	}
 	for i := range 3 {
 		var sf uintptr
@@ -261,27 +276,60 @@ func (s *layeredSurface) beginText() *textPainter {
 			tp.formats[i] = sf
 		}
 	}
+	s.tp = tp
 	return tp
 }
 
-func (tp *textPainter) end() {
+// end is a no-op because GDI+ resources stay attached to layeredSurface and are
+// released by layeredSurface.close() when the surface is resized or destroyed.
+func (tp *textPainter) end() {}
+
+func (tp *textPainter) dispose() {
 	if tp == nil {
 		return
 	}
+	for _, b := range tp.brushes {
+		if b != 0 {
+			_, _, _ = procGdipDeleteBrush.Call(b)
+		}
+	}
+	clear(tp.brushes)
 	for _, f := range tp.fonts {
 		_, _, _ = procGdipDeleteFont.Call(f)
 	}
-	for _, sf := range tp.formats {
+	clear(tp.fonts)
+	for i, sf := range tp.formats {
 		if sf != 0 {
 			_, _, _ = procGdipDeleteStringFormat.Call(sf)
+			tp.formats[i] = 0
 		}
 	}
 	if tp.graphics != 0 {
 		_, _, _ = procGdipDeleteGraphics.Call(tp.graphics)
+		tp.graphics = 0
 	}
 	if tp.gpBitmap != 0 {
 		_, _, _ = procGdipDisposeImage.Call(tp.gpBitmap)
+		tp.gpBitmap = 0
 	}
+}
+
+func (tp *textPainter) brush(argb uint32) uintptr {
+	if b, ok := tp.brushes[argb]; ok {
+		return b
+	}
+	var brush uintptr
+	if r0, _, _ := procGdipCreateSolidFill.Call(uintptr(argb), uintptr(unsafe.Pointer(&brush))); r0 != 0 || brush == 0 {
+		return 0
+	}
+	if len(tp.brushes) >= 64 {
+		for k, old := range tp.brushes {
+			_, _, _ = procGdipDeleteBrush.Call(old)
+			delete(tp.brushes, k)
+		}
+	}
+	tp.brushes[argb] = brush
+	return brush
 }
 
 func (tp *textPainter) font(face string, pxSize int, bold bool) uintptr {
@@ -320,11 +368,10 @@ func (tp *textPainter) draw(text string, x, y, w, h float32, pxSize int, bold bo
 		return
 	}
 	argb := uint32(alpha)<<24 | (rgb & 0x00FFFFFF)
-	var brush uintptr
-	if r0, _, _ := procGdipCreateSolidFill.Call(uintptr(argb), uintptr(unsafe.Pointer(&brush))); r0 != 0 || brush == 0 {
+	brush := tp.brush(argb)
+	if brush == 0 {
 		return
 	}
-	defer procGdipDeleteBrush.Call(brush)
 
 	u16, err := windows.UTF16FromString(text)
 	if err != nil || len(u16) <= 1 {

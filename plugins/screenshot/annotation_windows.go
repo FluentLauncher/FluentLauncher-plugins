@@ -284,7 +284,24 @@ func (s *selectionWindow) markTextRect(m annotation) image.Rectangle {
 	if maxW <= 0 && s.image != nil {
 		maxW = s.image.Rect.Max.X - m.points[0].X
 	}
-	return m.measureTextRect(maxW)
+	fontH := m.fontHeight
+	if fontH == 0 {
+		fontH = max(18, m.width*6)
+	}
+	key := textMeasureKey{text: m.text, fontHeight: fontH, maxWidth: maxW}
+	if s.textSizeCache != nil {
+		if sz, ok := s.textSizeCache[key]; ok {
+			return image.Rectangle{Min: m.points[0], Max: m.points[0].Add(sz)}
+		}
+	}
+	r := m.measureTextRect(maxW)
+	if s.textSizeCache == nil {
+		s.textSizeCache = make(map[textMeasureKey]image.Point, 8)
+	} else if len(s.textSizeCache) >= 64 {
+		clear(s.textSizeCache)
+	}
+	s.textSizeCache[key] = r.Size()
+	return r
 }
 
 func (s *selectionWindow) hitTestMarks(p image.Point) (int, handleKind) {

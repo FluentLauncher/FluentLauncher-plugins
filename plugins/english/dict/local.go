@@ -1,7 +1,6 @@
 package dict
 
 import (
-	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -150,52 +149,128 @@ func (d *LocalDict) Count() int {
 	return len(d.entries)
 }
 
-func (d *LocalDict) loadTSV(r io.Reader) error {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+func lowerASCIIFast(s string) string {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' || c >= 0x80 {
+			return strings.ToLower(s)
+		}
+	}
+	return s
+}
 
-	entries := make([]WordEntry, 0, 80000)
-	for scanner.Scan() {
-		line := scanner.Text()
+func (d *LocalDict) loadTSV(r io.Reader) error {
+	raw, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	// Share one contiguous string backing buffer across all parsed fields to avoid
+	// hundreds of thousands of per-line string and slice allocations on cold start.
+	content := string(raw)
+
+	entries := make([]WordEntry, 0, 72000)
+	// Reuse a flat backing slice for tags to avoid per-entry []string heap headers.
+	tagPool := make([]string, 0, 32000)
+
+	for len(content) > 0 {
+		var line string
+		if nl := strings.IndexByte(content, '\n'); nl >= 0 {
+			line = content[:nl]
+			content = content[nl+1:]
+		} else {
+			line = content
+			content = ""
+		}
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
 		if line == "" {
 			continue
 		}
-		parts := strings.Split(line, "\t")
-		if len(parts) < 3 {
+
+		// Column 0: word
+		t1 := strings.IndexByte(line, '\t')
+		if t1 <= 0 {
 			continue
 		}
-		word := parts[0]
-		if word == "" {
+		word := line[:t1]
+		rest := line[t1+1:]
+
+		// Column 1: phonetic
+		t2 := strings.IndexByte(rest, '\t')
+		if t2 < 0 {
 			continue
 		}
-		var phonetic, trans, pos, tagRaw, exchange string
-		phonetic = parts[1]
-		trans = strings.ReplaceAll(parts[2], `\n`, "\n")
-		if len(parts) > 3 {
-			pos = parts[3]
+		phonetic := rest[:t2]
+		rest = rest[t2+1:]
+
+		// Column 2: translation
+		var trans, pos, tagRaw, exchange string
+		if t3 := strings.IndexByte(rest, '\t'); t3 < 0 {
+			trans = rest
+			rest = ""
+		} else {
+			trans = rest[:t3]
+			rest = rest[t3+1:]
+			// Column 3: pos
+			if t4 := strings.IndexByte(rest, '\t'); t4 < 0 {
+				pos = rest
+				rest = ""
+			} else {
+				pos = rest[:t4]
+				rest = rest[t4+1:]
+				// Column 4: tags
+				if t5 := strings.IndexByte(rest, '\t'); t5 < 0 {
+					tagRaw = rest
+					rest = ""
+				} else {
+					tagRaw = rest[:t5]
+					rest = rest[t5+1:]
+					// Column 5: exchange
+					if t6 := strings.IndexByte(rest, '\t'); t6 < 0 {
+						exchange = rest
+					} else {
+						exchange = rest[:t6]
+					}
+				}
+			}
 		}
-		if len(parts) > 4 {
-			tagRaw = parts[4]
-		}
-		if len(parts) > 5 {
-			exchange = parts[5]
+
+		if strings.IndexByte(trans, '\\') >= 0 {
+			trans = strings.ReplaceAll(trans, `\n`, "\n")
 		}
 		var tags []string
 		if tagRaw != "" {
-			tags = strings.Fields(tagRaw)
+			startPool := len(tagPool)
+			s := tagRaw
+			for len(s) > 0 {
+				for len(s) > 0 && s[0] == ' ' {
+					s = s[1:]
+				}
+				if len(s) == 0 {
+					break
+				}
+				sp := strings.IndexByte(s, ' ')
+				if sp < 0 {
+					tagPool = append(tagPool, s)
+					break
+				}
+				tagPool = append(tagPool, s[:sp])
+				s = s[sp+1:]
+			}
+			if len(tagPool) > startPool {
+				tags = tagPool[startPool:len(tagPool):len(tagPool)]
+			}
 		}
 		entries = append(entries, WordEntry{
 			Word:        word,
-			Lower:       strings.ToLower(word),
+			Lower:       lowerASCIIFast(word),
 			Phonetic:    phonetic,
 			Translation: trans,
 			POS:         pos,
 			Tags:        tags,
 			Exchange:    exchange,
 		})
-	}
-	if err := scanner.Err(); err != nil {
-		return err
 	}
 
 	// Ensure sorted by Lower for binary-search prefix queries.
@@ -213,25 +288,33 @@ func (d *LocalDict) loadTSV(r io.Reader) error {
 		if ex == "" {
 			continue
 		}
-		for _, pair := range strings.Split(ex, "/") {
-			k, v, ok := strings.Cut(pair, ":")
-			if !ok || v == "" {
+		selfLower := entries[i].Lower
+		for len(ex) > 0 {
+			var pair string
+			if slash := strings.IndexByte(ex, '/'); slash >= 0 {
+				pair = ex[:slash]
+				ex = ex[slash+1:]
+			} else {
+				pair = ex
+				ex = ""
+			}
+			colon := strings.IndexByte(pair, ':')
+			if colon != 1 || colon+1 >= len(pair) {
 				continue
 			}
-			vLower := strings.ToLower(strings.TrimSpace(v))
-			if vLower == "" || vLower == entries[i].Lower {
+			k := pair[0]
+			vLower := lowerASCIIFast(strings.TrimSpace(pair[2:]))
+			if vLower == "" || vLower == selfLower {
 				continue
 			}
 			switch k {
-			case "0":
-				// 0:<lemma> means entries[i] is an inflected form of vLower.
+			case '0':
 				if _, exists := index[vLower]; exists {
-					lemmaMap[entries[i].Lower] = vLower
+					lemmaMap[selfLower] = vLower
 				}
-			case "p", "d", "i", "3", "s", "r", "t":
-				// entries[i] is the base word; vLower is its inflected form.
+			case 'p', 'd', 'i', '3', 's', 'r', 't':
 				if _, exists := lemmaMap[vLower]; !exists {
-					lemmaMap[vLower] = entries[i].Lower
+					lemmaMap[vLower] = selfLower
 				}
 			}
 		}

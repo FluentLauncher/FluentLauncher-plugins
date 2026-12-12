@@ -21,6 +21,7 @@
 package pluginsdk
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -188,7 +189,7 @@ func ServeFromManifest(handler Handler) error {
 		return err
 	}
 	server := &server{pluginID: id, handler: handler, output: os.Stdout, required: metadata.Required}
-	return server.run(os.Stdin)
+	return server.run(bufio.NewReaderSize(os.Stdin, 64*1024))
 }
 
 // ManifestID reads the "id" from the plugin.json next to the executable.

@@ -118,6 +118,15 @@ func (c *bgraCanvas) fillRoundedPlate(x, y, w, h int, radius float64, topRGB uin
 	minX := max(0, x)
 	maxX := min(c.w, x+w)
 
+	// Interior spans strictly inside the rounded corners and border ring have
+	// cov=1 and ring=0, skipping per-pixel sdRoundedRect + math.Hypot.
+	edgeMargin := int(math.Ceil(radius)) + 2
+	innerTop := y + edgeMargin
+	innerBot := y + h - edgeMargin
+	innerLeft := max(minX, x+edgeMargin)
+	innerRight := min(maxX, x+w-edgeMargin)
+	hasFastInterior := innerLeft < innerRight && innerTop < innerBot
+
 	for py := minY; py < maxY; py++ {
 		rgb := topRGB
 		if bottomRGB != nil {
@@ -125,7 +134,14 @@ func (c *bgraCanvas) fillRoundedPlate(x, y, w, h int, radius float64, topRGB uin
 		}
 		fr, fg, fb := rgbComponents(rgb)
 		fy := float64(py) + 0.5
+		inFastRow := hasFastInterior && py >= innerTop && py < innerBot
 		for px := minX; px < maxX; px++ {
+			if inFastRow && px >= innerLeft && px < innerRight {
+				if fillAlpha > 0 {
+					c.blendPixel(px, py, fr, fg, fb, fillAlpha)
+				}
+				continue
+			}
 			fx := float64(px) + 0.5
 			d := sdRoundedRect(fx, fy, x0, y0, x1, y1, radius)
 			if d > 0.75 {

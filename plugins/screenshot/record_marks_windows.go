@@ -7,8 +7,6 @@ import (
 	"image"
 	"math"
 	"strconv"
-
-	"golang.org/x/sys/windows"
 )
 
 // Marks drawn while recording live in a layered window over the region. It
@@ -99,11 +97,11 @@ func (w *recordWindow) renderMarks() {
 		return
 	}
 	bounds := image.Rectangle{Max: s.size}
-	n := s.size.X * s.size.Y * 4
-	if len(w.markPixels) != n {
-		w.markPixels = make([]byte, n)
+	pix := s.pixels()
+	n := len(pix)
+	if n == 0 {
+		return
 	}
-	pix := w.markPixels
 	clear(pix)
 	if w.tool != "" {
 		for i := 3; i < n; i += 4 {
@@ -124,9 +122,6 @@ func (w *recordWindow) renderMarks() {
 			hasNumbers = true
 		}
 	}
-	if windows.WriteProcessMemory(windows.CurrentProcess(), s.address, &pix[0], uintptr(n), nil) != nil {
-		return
-	}
 	if hasNumbers {
 		// GDI DrawTextW clears the alpha byte on touched pixels; restore A=255
 		// strictly inside the opaque badge interior while keeping AA edges intact.
@@ -139,9 +134,6 @@ func (w *recordWindow) renderMarks() {
 			w.draft.drawTextDC(s.dc, nil, image.Point{})
 		}
 		call(gdi32, "GdiFlush")
-		if windows.ReadProcessMemory(windows.CurrentProcess(), s.address, &pix[0], uintptr(n), nil) != nil {
-			return
-		}
 		fixNumberAlpha := func(m annotation) {
 			if m.kind != "number" || len(m.points) == 0 {
 				return
@@ -167,9 +159,6 @@ func (w *recordWindow) renderMarks() {
 		}
 		if w.draft != nil {
 			fixNumberAlpha(*w.draft)
-		}
-		if windows.WriteProcessMemory(windows.CurrentProcess(), s.address, &pix[0], uintptr(n), nil) != nil {
-			return
 		}
 	}
 	screen := call(user32, "GetDC", 0)

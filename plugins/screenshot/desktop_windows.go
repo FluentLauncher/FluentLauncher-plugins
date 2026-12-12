@@ -317,9 +317,11 @@ func (d *desktop) startCapture(id string, waitSurface bool) {
 			time.Sleep(100 * time.Millisecond)
 		}
 		call(dwmapi, "DwmFlush")
+		// Enumerate snap windows concurrently with screen capture so selection opens faster.
+		snapCh := make(chan []snapTarget, 1)
+		go func() { snapCh <- snapTargets() }()
 		img, err := captureScreen(bounds)
-		// Windows are listed with the frame they belong to, not when hovered later.
-		targets := snapTargets()
+		targets := <-snapCh
 		_ = d.post(func() {
 			if excludePins {
 				for _, hwnd := range d.pinOrder {

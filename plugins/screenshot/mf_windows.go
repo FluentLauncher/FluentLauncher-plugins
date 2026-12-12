@@ -61,6 +61,8 @@ type mp4Writer struct {
 	frame        time.Duration
 	path         string
 	started      bool
+	cachedBytes  int64
+	lastStat     time.Time
 }
 
 func newMP4Writer(path string, size image.Point, fps int, audio bool) (*mp4Writer, error) {
@@ -183,18 +185,20 @@ func (w *mp4Writer) open(fps int, hardware bool) error {
 
 // write hands one block of bytes with its time span (100 ns units) to a stream.
 func (w *mp4Writer) write(stream uint32, data unsafe.Pointer, length int, at, duration time.Duration) error {
-	var buffer, sample, address uintptr
+	var buffer, sample uintptr
+	var address unsafe.Pointer
 	hr := int32(call(mfplat, "MFCreateMemoryBuffer", length, ptr(&buffer)))
 	if hr < 0 {
 		return hresult("无法分配编码缓冲", hr)
 	}
 	defer comRelease(buffer)
 	if hr = comCall(buffer, 3, ptr(&address), 0, 0); hr >= 0 { // Lock
-		err := windows.WriteProcessMemory(windows.CurrentProcess(), address, (*byte)(data), uintptr(length), nil)
-		comCall(buffer, 4) // Unlock
-		if err != nil {
-			return err
+		if address == nil {
+			comCall(buffer, 4) // Unlock
+			return errors.New("无法锁定编码缓冲")
 		}
+		copy(unsafe.Slice((*byte)(address), length), unsafe.Slice((*byte)(data), length))
+		comCall(buffer, 4) // Unlock
 		hr = comCall(buffer, 6, length) // SetCurrentLength
 	}
 	if hr >= 0 {
@@ -233,12 +237,17 @@ func (w *mp4Writer) addAudio(pcm []int16, at time.Duration) error {
 	return w.write(w.audio, unsafe.Pointer(&pcm[0]), len(pcm)*2, at, time.Duration(len(pcm)/2)*time.Second/audioRate)
 }
 
-// bytes reports what has reached the disk so far.
+// bytes reports what has reached the disk so far, throttled to avoid 60Hz os.Stat syscalls.
 func (w *mp4Writer) bytes() int64 {
-	if info, err := os.Stat(w.path); err == nil {
-		return info.Size()
+	now := time.Now()
+	if !w.lastStat.IsZero() && now.Sub(w.lastStat) < 500*time.Millisecond {
+		return w.cachedBytes
 	}
-	return 0
+	w.lastStat = now
+	if info, err := os.Stat(w.path); err == nil {
+		w.cachedBytes = info.Size()
+	}
+	return w.cachedBytes
 }
 
 // close completes the file; without it an MP4 cannot be played.

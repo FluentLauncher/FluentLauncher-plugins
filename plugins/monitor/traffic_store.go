@@ -72,10 +72,29 @@ func (t *TrafficStore) Add(downDelta, upDelta uint64, now time.Time) (todayDown,
 		t.sessionUp += upDelta
 		t.dirty = true
 	}
-	if t.dirty && now.Sub(t.lastSave) >= 15*time.Second {
-		t.saveLocked(now)
+	if t.dirty && now.Sub(t.lastSave) >= 60*time.Second {
+		rec := t.record
+		dir := t.dir
+		t.lastSave = now
+		t.dirty = false
+		if dir != "" {
+			go writeTrafficFile(dir, rec)
+		}
 	}
 	return t.record.DownBytes, t.record.UpBytes, t.sessionDown, t.sessionUp
+}
+
+func writeTrafficFile(dir string, rec trafficRecord) {
+	_ = os.MkdirAll(dir, 0755)
+	data, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := filepath.Join(dir, "traffic.json.tmp")
+	dst := filepath.Join(dir, "traffic.json")
+	if err := os.WriteFile(tmp, data, 0600); err == nil {
+		_ = os.Rename(tmp, dst)
+	}
 }
 
 func (t *TrafficStore) Flush() {

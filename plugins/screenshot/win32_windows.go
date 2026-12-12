@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"runtime"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -21,14 +22,36 @@ var (
 	shell32  = windows.NewLazySystemDLL("shell32.dll")
 	ole32    = windows.NewLazySystemDLL("ole32.dll")
 	comctl32 = windows.NewLazySystemDLL("comctl32.dll")
+
+	procAddrCache sync.Map
+	dpiFontCache  sync.Map
 )
+
+type procAddrKey struct {
+	dll  *windows.LazyDLL
+	name string
+}
 
 // Keep pointer arguments visible to the GC until the native call returns.
 func call(dll *windows.LazyDLL, name string, args ...any) uintptr {
-	return callAddress(dll.NewProc(name).Addr(), args...)
+	key := procAddrKey{dll: dll, name: name}
+	var addr uintptr
+	if cached, ok := procAddrCache.Load(key); ok {
+		addr = cached.(uintptr)
+	} else {
+		addr = dll.NewProc(name).Addr()
+		procAddrCache.Store(key, addr)
+	}
+	return callAddress(addr, args...)
 }
 func callAddress(address uintptr, args ...any) uintptr {
-	native := make([]uintptr, len(args))
+	var stack [12]uintptr
+	var native []uintptr
+	if len(args) <= len(stack) {
+		native = stack[:len(args)]
+	} else {
+		native = make([]uintptr, len(args))
+	}
 	for i, arg := range args {
 		switch v := arg.(type) {
 		case uintptr:
@@ -213,30 +236,40 @@ func textAligned(dc uintptr, value string, r image.Rectangle, color uintptr, rig
 	drawText(dc, value, r, color, flags)
 }
 
+func cachedMessageFont(dpi uintptr) uintptr {
+	if dpi < 96 {
+		dpi = 96
+	}
+	if cached, ok := dpiFontCache.Load(dpi); ok {
+		return cached.(uintptr)
+	}
+	metrics := nonclientMetrics{Size: uint32(unsafe.Sizeof(nonclientMetrics{}))}
+	var font uintptr
+	if call(user32, "SystemParametersInfoForDpi", 0x29, metrics.Size, ptr(&metrics), 0, dpi) != 0 {
+		font = call(gdi32, "CreateFontIndirectW", ptr(&metrics.MessageFont))
+	}
+	if font != 0 {
+		if actual, loaded := dpiFontCache.LoadOrStore(dpi, font); loaded {
+			call(gdi32, "DeleteObject", font)
+			return actual.(uintptr)
+		}
+	}
+	return font
+}
+
 func drawText(dc uintptr, value string, r image.Rectangle, color uintptr, alignment uintptr) {
 	call(gdi32, "SetBkMode", dc, 1)
 	call(gdi32, "SetTextColor", dc, color)
-	font := uintptr(0)
 	dpi := call(user32, "GetDpiForWindow", call(user32, "WindowFromDC", dc))
 	if dpi == 0 {
 		dpi = call(user32, "GetDpiForSystem")
 	}
-	metrics := nonclientMetrics{Size: uint32(unsafe.Sizeof(nonclientMetrics{}))}
-	if call(user32, "SystemParametersInfoForDpi", 0x29, metrics.Size, ptr(&metrics), 0, max(dpi, 96)) != 0 {
-		font = call(gdi32, "CreateFontIndirectW", ptr(&metrics.MessageFont))
-	}
-	selectedFont := font
+	selectedFont := cachedMessageFont(dpi)
 	if selectedFont == 0 {
 		selectedFont = call(gdi32, "GetStockObject", 17)
 	}
 	old := call(gdi32, "SelectObject", dc, selectedFont)
 	defer call(gdi32, "SelectObject", dc, old)
-	defer func() {
-		if font != 0 {
-			call(gdi32, "SelectObject", dc, old)
-			call(gdi32, "DeleteObject", font)
-		}
-	}()
 	wr := winRect(r)
 	call(user32, "DrawTextW", dc, ptr(u16(value)), ^uintptr(0), ptr(&wr), 0x20|0x04|alignment|0x8000)
 }
@@ -244,39 +277,70 @@ func drawText(dc uintptr, value string, r image.Rectangle, color uintptr, alignm
 type bitmap struct {
 	handle        uintptr
 	width, height int
-	address       uintptr
+	bits          unsafe.Pointer
 }
 
 func newBitmap(img *image.RGBA) (*bitmap, error) {
-	header := bitmapHeader{Size: 40, Width: int32(img.Rect.Dx()), Height: -int32(img.Rect.Dy()), Planes: 1, Bits: 32}
-	var address uintptr
-	h := call(gdi32, "CreateDIBSection", 0, ptr(&header), 0, ptr(&address), 0, 0)
-	if h == 0 {
+	w, h := img.Rect.Dx(), img.Rect.Dy()
+	header := bitmapHeader{Size: 40, Width: int32(w), Height: -int32(h), Planes: 1, Bits: 32}
+	var bits unsafe.Pointer
+	hBmp := call(gdi32, "CreateDIBSection", 0, ptr(&header), 0, ptr(&bits), 0, 0)
+	if hBmp == 0 || bits == nil {
 		return nil, fmt.Errorf("无法创建截图位图")
 	}
-	data := make([]byte, img.Rect.Dx()*img.Rect.Dy()*4)
-	for y := 0; y < img.Rect.Dy(); y++ {
-		for x := 0; x < img.Rect.Dx(); x++ {
-			c := img.RGBAAt(img.Rect.Min.X+x, img.Rect.Min.Y+y)
-			i := (y*img.Rect.Dx() + x) * 4
-			data[i], data[i+1], data[i+2], data[i+3] = c.B, c.G, c.R, c.A
+	dst := unsafe.Slice((*byte)(bits), w*h*4)
+	rowBytes := w * 4
+	if img.Stride == rowBytes && img.Rect.Min.X == 0 && img.Rect.Min.Y == 0 {
+		src := img.Pix
+		for i := 0; i < len(dst); i += 4 {
+			dst[i], dst[i+1], dst[i+2], dst[i+3] = src[i+2], src[i+1], src[i], src[i+3]
+		}
+	} else {
+		for y := 0; y < h; y++ {
+			so := img.PixOffset(img.Rect.Min.X, img.Rect.Min.Y+y)
+			src := img.Pix[so : so+rowBytes]
+			d := dst[y*rowBytes : (y+1)*rowBytes]
+			for x := 0; x < rowBytes; x += 4 {
+				d[x], d[x+1], d[x+2], d[x+3] = src[x+2], src[x+1], src[x], src[x+3]
+			}
 		}
 	}
-	if err := windows.WriteProcessMemory(windows.CurrentProcess(), address, &data[0], uintptr(len(data)), nil); err != nil {
-		call(gdi32, "DeleteObject", h)
-		return nil, err
+	return &bitmap{handle: hBmp, width: w, height: h, bits: bits}, nil
+}
+
+// newDimmedBitmap constructs a 60%-brightness BGRA DIB directly from img.Pix
+// in one pass without allocating an intermediate dimmed RGBA image.
+func newDimmedBitmap(img *image.RGBA) (*bitmap, error) {
+	w, h := img.Rect.Dx(), img.Rect.Dy()
+	header := bitmapHeader{Size: 40, Width: int32(w), Height: -int32(h), Planes: 1, Bits: 32}
+	var bits unsafe.Pointer
+	hBmp := call(gdi32, "CreateDIBSection", 0, ptr(&header), 0, ptr(&bits), 0, 0)
+	if hBmp == 0 || bits == nil {
+		return nil, fmt.Errorf("无法创建截图位图")
 	}
-	return &bitmap{handle: h, width: img.Rect.Dx(), height: img.Rect.Dy(), address: address}, nil
+	dst := unsafe.Slice((*byte)(bits), w*h*4)
+	rowBytes := w * 4
+	for y := 0; y < h; y++ {
+		so := img.PixOffset(img.Rect.Min.X, img.Rect.Min.Y+y)
+		src := img.Pix[so : so+rowBytes]
+		d := dst[y*rowBytes : (y+1)*rowBytes]
+		for x := 0; x < rowBytes; x += 4 {
+			d[x] = uint8(uint16(src[x+2]) * 3 / 5)
+			d[x+1] = uint8(uint16(src[x+1]) * 3 / 5)
+			d[x+2] = uint8(uint16(src[x]) * 3 / 5)
+			d[x+3] = 255
+		}
+	}
+	return &bitmap{handle: hBmp, width: w, height: h, bits: bits}, nil
 }
 
 func (b *bitmap) pixels() (*image.RGBA, error) {
 	call(gdi32, "GdiFlush")
 	img := image.NewRGBA(image.Rect(0, 0, b.width, b.height))
-	if err := windows.ReadProcessMemory(windows.CurrentProcess(), b.address, &img.Pix[0], uintptr(len(img.Pix)), nil); err != nil {
-		return nil, err
-	}
-	for i := 0; i < len(img.Pix); i += 4 {
-		img.Pix[i], img.Pix[i+2], img.Pix[i+3] = img.Pix[i+2], img.Pix[i], 255
+	src := unsafe.Slice((*byte)(b.bits), len(img.Pix))
+	dst := img.Pix
+	for i := 0; i < len(dst); i += 4 {
+		dst[i], dst[i+1], dst[i+2], dst[i+3] = src[i+2], src[i+1], src[i], 255
 	}
 	return img, nil
 }

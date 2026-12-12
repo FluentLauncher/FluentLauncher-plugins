@@ -78,8 +78,10 @@ type desktopUI struct {
 	cb        desktopCallbacks
 	gp        *gdiplusSession
 
-	activeFlag atomic.Bool
-	hasViews   atomic.Bool
+	activeFlag   atomic.Bool
+	hasViews     atomic.Bool
+	sampling     atomic.Bool
+	watchRunning bool
 }
 
 var (
@@ -160,6 +162,20 @@ func (d *desktopUI) ApplyConfig(cfg Config) {
 	}
 }
 
+func (d *desktopUI) syncWatchTimer() {
+	if d.msgHwnd == 0 {
+		return
+	}
+	want := d.cfg.ShowTaskbar
+	if want && !d.watchRunning {
+		call(user32Mod, "SetTimer", d.msgHwnd, timerWatchID, 100, 0)
+		d.watchRunning = true
+	} else if !want && d.watchRunning {
+		call(user32Mod, "KillTimer", d.msgHwnd, timerWatchID)
+		d.watchRunning = false
+	}
+}
+
 func (d *desktopUI) applyConfigOnLoop(cfg Config) {
 	prevInterval := d.cfg.RefreshMs
 	d.cfg = cfg
@@ -167,6 +183,7 @@ func (d *desktopUI) applyConfigOnLoop(cfg Config) {
 	if prevInterval != cfg.RefreshMs && d.msgHwnd != 0 {
 		call(user32Mod, "SetTimer", d.msgHwnd, timerTickID, uintptr(max(250, cfg.RefreshMs)), 0)
 	}
+	d.syncWatchTimer()
 	if !cfg.ShowTaskbar || !cfg.TaskbarHoverFlyout {
 		d.hideFlyout()
 	}
@@ -267,8 +284,8 @@ func (d *desktopUI) runLoop() {
 
 	d.activeFlag.Store(d.cfg.ShowFloat || d.cfg.ShowTaskbar)
 	call(user32Mod, "SetTimer", d.msgHwnd, timerTickID, uintptr(max(250, d.cfg.RefreshMs)), 0)
-	// Fast 100ms watchdog keeps taskbar child on top of Win11 XAML bridge & tracks hover flyout smoothly.
-	call(user32Mod, "SetTimer", d.msgHwnd, timerWatchID, 100, 0)
+	// Fast 100ms watchdog only runs while ShowTaskbar is enabled.
+	d.syncWatchTimer()
 	close(d.ready)
 
 	d.onTimerTick()
@@ -362,12 +379,37 @@ func (d *desktopUI) onTimerTick() {
 		d.hideFlyout()
 		return
 	}
-
-	snap, hist := d.collector.Sample(d.cfg, wantProcs)
-	if d.cb.onSampleTick != nil {
-		d.cb.onSampleTick(snap)
+	if !d.sampling.CompareAndSwap(false, true) {
+		return
 	}
+	cfg := d.cfg
+	go func() {
+		defer d.sampling.Store(false)
+		snap, hist := d.collector.Sample(cfg, wantProcs)
+		cpuHist := hist.CPU.Slice()
+		gpuHist := hist.GPU.Slice()
+		netHist := hist.NetDown.Slice()
+		if d.cb.onSampleTick != nil {
+			d.cb.onSampleTick(snap)
+		}
+		if d.closed.Load() {
+			return
+		}
+		d.post(func() {
+			d.applySample(snap, cpuHist, gpuHist, netHist)
+		})
+	}()
+}
 
+func (d *desktopUI) applySample(snap Snapshot, cpuHist, gpuHist, netHist []float64) {
+	wantFloat := d.cfg.ShowFloat
+	wantTaskbar := d.cfg.ShowTaskbar
+	if !wantFloat && !wantTaskbar {
+		d.hideWidget(d.floatHwnd)
+		d.hideTaskbar()
+		d.hideFlyout()
+		return
+	}
 	if d.cfg.HideOnFullscreen && isFullscreenActive(d.floatHwnd, d.taskbarHwnd) {
 		d.hideWidget(d.floatHwnd)
 		d.hideTaskbar()
@@ -376,7 +418,7 @@ func (d *desktopUI) onTimerTick() {
 	}
 
 	if wantFloat {
-		d.paintFloat(snap, hist.CPU.Slice(), hist.GPU.Slice(), hist.NetDown.Slice(), false)
+		d.paintFloat(snap, cpuHist, gpuHist, netHist, false)
 	} else {
 		d.hideWidget(d.floatHwnd)
 	}
@@ -722,6 +764,7 @@ func (d *desktopUI) showContextMenu(hwnd uintptr) {
 	case menuCmdToggleTaskbar:
 		d.cfg.ShowTaskbar = !d.cfg.ShowTaskbar
 		d.activeFlag.Store(d.cfg.ShowFloat || d.cfg.ShowTaskbar)
+		d.syncWatchTimer()
 		d.syncWindows(true)
 		notifySetting("showTaskbar", d.cfg.ShowTaskbar)
 	case menuCmdToggleHover:
@@ -746,6 +789,7 @@ func (d *desktopUI) showContextMenu(hwnd uintptr) {
 		d.cfg.ShowFloat = false
 		d.cfg.ShowTaskbar = false
 		d.activeFlag.Store(false)
+		d.syncWatchTimer()
 		d.syncWindows(false)
 		if d.cb.onSettingsBatch != nil {
 			go d.cb.onSettingsBatch(map[string]any{
@@ -768,6 +812,7 @@ func monitorWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	}
 
 	if d.taskbarMsgID != 0 && msg == d.taskbarMsgID {
+		invalidateTaskbarPrefCache()
 		d.destroyTaskbarWindow()
 		d.syncWindows(true)
 		return 0
@@ -785,6 +830,7 @@ func monitorWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		}
 		return 0
 	case wmDisplayChange, wmSettingChange, wmDpiChanged:
+		invalidateTaskbarPrefCache()
 		d.syncWindows(true)
 		return 0
 	case wmLButtonDown:

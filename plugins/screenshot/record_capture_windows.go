@@ -11,8 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"golang.org/x/sys/windows"
+	"unsafe"
 )
 
 // frameSource delivers top-down BGRA frames of a fixed size. It is created,
@@ -25,20 +24,28 @@ type frameSource interface {
 }
 
 type dibSurface struct {
-	dc, bitmap, original, address uintptr
-	size                          image.Point
+	dc, bitmap, original uintptr
+	bits                 unsafe.Pointer
+	size                 image.Point
 }
 
 func newDIBSurface(reference uintptr, size image.Point) (*dibSurface, error) {
 	s := &dibSurface{size: size, dc: call(gdi32, "CreateCompatibleDC", reference)}
 	header := bitmapHeader{Size: 40, Width: int32(size.X), Height: -int32(size.Y), Planes: 1, Bits: 32}
-	s.bitmap = call(gdi32, "CreateDIBSection", reference, ptr(&header), 0, ptr(&s.address), 0, 0)
-	if s.dc == 0 || s.bitmap == 0 {
+	s.bitmap = call(gdi32, "CreateDIBSection", reference, ptr(&header), 0, ptr(&s.bits), 0, 0)
+	if s.dc == 0 || s.bitmap == 0 || s.bits == nil {
 		s.close()
 		return nil, errors.New("无法分配录制缓冲")
 	}
 	s.original = call(gdi32, "SelectObject", s.dc, s.bitmap)
 	return s, nil
+}
+
+func (s *dibSurface) pixels() []byte {
+	if s == nil || s.bits == nil || s.size.X <= 0 || s.size.Y <= 0 {
+		return nil
+	}
+	return unsafe.Slice((*byte)(s.bits), s.size.X*s.size.Y*4)
 }
 
 func (s *dibSurface) close() {
@@ -112,7 +119,12 @@ func (s *screenSource) grab(dst []byte) error {
 		call(gdi32, "StretchBlt", target.dc, 0, 0, target.size.X, target.size.Y, s.full.dc, 0, 0, w, h, srccopy)
 	}
 	call(gdi32, "GdiFlush")
-	return windows.ReadProcessMemory(windows.CurrentProcess(), target.address, &dst[0], uintptr(target.size.X*target.size.Y*4), nil)
+	src := target.pixels()
+	if len(src) == 0 || len(dst) < len(src) {
+		return errors.New("录制缓冲不可用")
+	}
+	copy(dst, src)
+	return nil
 }
 
 type cursorInfo struct {

@@ -196,7 +196,63 @@
       "id": "taskbarHoverFlyout",
       "group": "任务栏自定义",
       "title": "悬停弹出详细硬件浮窗",
-      "description": "鼠标移到任务栏监控上时自动展开 CPU/内存/GPU/磁盘/进程详情",
+      "description": "鼠标移到任务栏监控上时自动展开硬件详情，关闭后不再弹出",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "flyoutShowCPU",
+      "group": "任务栏悬停浮窗",
+      "title": "浮窗显示 CPU",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "flyoutShowMem",
+      "group": "任务栏悬停浮窗",
+      "title": "浮窗显示内存",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "flyoutShowGPU",
+      "group": "任务栏悬停浮窗",
+      "title": "浮窗显示 GPU",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "flyoutShowDisk",
+      "group": "任务栏悬停浮窗",
+      "title": "浮窗显示磁盘",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "flyoutShowBattery",
+      "group": "任务栏悬停浮窗",
+      "title": "浮窗显示电池",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "flyoutShowNet",
+      "group": "任务栏悬停浮窗",
+      "title": "浮窗显示网络与流量",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "flyoutShowTemp",
+      "group": "任务栏悬停浮窗",
+      "title": "浮窗显示温度与硬件信息",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "flyoutShowProcs",
+      "group": "任务栏悬停浮窗",
+      "title": "浮窗显示高占用进程",
       "type": "bool",
       "default": true
     },

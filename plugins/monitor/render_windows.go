@@ -747,21 +747,96 @@ func renderTaskbarSurface(surf *layeredSurface, cfg Config, tb taskbarLayout, sn
 
 // --- TrafficMonitor-Style Taskbar Hover Detailed Flyout ---
 
-func measureFlyoutSize(snap Snapshot, scale float64) floatSize {
-	rows := 3 // CPU, RAM, Disk
-	if snap.GPU.Available {
-		rows++
+type flyoutLayout struct {
+	barCount  int
+	showNet   bool
+	showInfo  bool
+	showProcs bool
+	procLines int
+	infoParts []string
+
+	div1Dip  int // < 0 means hidden
+	netDip   int
+	infoDip  int
+	div2Dip  int // < 0 means hidden
+	procDip  int
+	totalDip int
+}
+
+func computeFlyoutLayout(cfg Config, snap Snapshot, str uiStrings) flyoutLayout {
+	var ly flyoutLayout
+	ly.div1Dip = -1
+	ly.div2Dip = -1
+
+	if cfg.FlyoutShowCPU {
+		ly.barCount++
 	}
-	if snap.Power.HasBattery {
-		rows++
+	if cfg.FlyoutShowMem {
+		ly.barCount++
 	}
-	procLines := min(3, len(snap.TopCPU))
-	if procLines < 1 {
-		procLines = 1
+	if cfg.FlyoutShowGPU && snap.GPU.Available {
+		ly.barCount++
 	}
-	// Header(30) + BarRows(rows*30) + Net(38) + Sensor(22) + Divider(8) + TopProcs(18 + procLines*16) + Pad(12)
-	hDip := 30 + rows*30 + 38 + 22 + 8 + 18 + procLines*16 + 12
-	return floatSize{w: dip(274, scale), h: dip(hDip, scale)}
+	if cfg.FlyoutShowDisk {
+		ly.barCount++
+	}
+	if cfg.FlyoutShowBattery && snap.Power.HasBattery {
+		ly.barCount++
+	}
+
+	ly.showNet = cfg.FlyoutShowNet
+	if cfg.FlyoutShowTemp {
+		if cfg.FlyoutShowGPU && snap.GPU.Available && snap.GPU.Primary.Name != "" {
+			ly.infoParts = append(ly.infoParts, snap.GPU.Primary.Name)
+		}
+		if snap.Temp.HasNVMeTemp {
+			ly.infoParts = append(ly.infoParts, fmt.Sprintf("SSD %.0f°C", snap.Temp.NVMeTempC))
+		}
+		if snap.Temp.HasCPUFan {
+			ly.infoParts = append(ly.infoParts, fmt.Sprintf("%s %.0f", str.Fan, snap.Temp.CPUFanRPM))
+		}
+		ly.showInfo = len(ly.infoParts) > 0
+	}
+	ly.showProcs = cfg.FlyoutShowProcs
+	if ly.showProcs {
+		ly.procLines = min(3, len(snap.TopCPU))
+		if ly.procLines < 1 {
+			ly.procLines = 1
+		}
+	}
+
+	y := 30 // Header
+	y += ly.barCount * 30
+
+	hasMiddle := ly.showNet || ly.showInfo
+	if ly.barCount > 0 && hasMiddle {
+		ly.div1Dip = y + 2
+		y += 6
+	}
+	if ly.showNet {
+		ly.netDip = y
+		y += 36
+	}
+	if ly.showInfo {
+		ly.infoDip = y
+		y += 20
+	}
+	if ly.showProcs {
+		if ly.barCount > 0 || hasMiddle {
+			ly.div2Dip = y + 2
+			y += 8
+		}
+		ly.procDip = y
+		y += 17 + ly.procLines*16
+	}
+
+	ly.totalDip = y + 10
+	return ly
+}
+
+func measureFlyoutSize(cfg Config, snap Snapshot, scale float64, str uiStrings) floatSize {
+	ly := computeFlyoutLayout(cfg, snap, str)
+	return floatSize{w: dip(274, scale), h: dip(ly.totalDip, scale)}
 }
 
 func renderFlyoutSurface(surf *layeredSurface, cfg Config, t pluginsdk.Theme, material string, snap Snapshot, scale float64, str uiStrings) {
@@ -807,46 +882,58 @@ func renderFlyoutSurface(surf *layeredSurface, cfg Config, t pluginsdk.Theme, ma
 		color uint32
 	}
 	var rows []row
-	cpuR := fmt.Sprintf("%.0f%%", snap.CPU.UsagePercent)
-	if snap.CPU.CurrentMHz > 0 {
-		cpuR += " · " + FormatGHz(snap.CPU.CurrentMHz)
+	if cfg.FlyoutShowCPU {
+		cpuR := fmt.Sprintf("%.0f%%", snap.CPU.UsagePercent)
+		if snap.CPU.CurrentMHz > 0 {
+			cpuR += " · " + FormatGHz(snap.CPU.CurrentMHz)
+		}
+		if cfg.FlyoutShowTemp {
+			if snap.Temp.HasCPUTemp {
+				cpuR += fmt.Sprintf(" · %.0f°C", snap.Temp.CPUTempC)
+			}
+			if snap.Temp.HasCPUPower && snap.Temp.CPUPowerW >= 1 {
+				cpuR += fmt.Sprintf(" · %.0fW", snap.Temp.CPUPowerW)
+			}
+		}
+		rows = append(rows, row{str.CPU, cpuR, snap.CPU.UsagePercent, loadColor(snap.CPU.UsagePercent, cfg.WarnThreshold, cfg.CPUAlertThreshold, t, cpuBase)})
 	}
-	if snap.Temp.HasCPUTemp {
-		cpuR += fmt.Sprintf(" · %.0f°C", snap.Temp.CPUTempC)
-	}
-	if snap.Temp.HasCPUPower && snap.Temp.CPUPowerW >= 1 {
-		cpuR += fmt.Sprintf(" · %.0fW", snap.Temp.CPUPowerW)
-	}
-	rows = append(rows, row{str.CPU, cpuR, snap.CPU.UsagePercent, loadColor(snap.CPU.UsagePercent, cfg.WarnThreshold, cfg.CPUAlertThreshold, t, cpuBase)})
 
-	memR := fmt.Sprintf("%.0f%% · %s / %s", snap.Mem.UsagePercent, FormatBytes(snap.Mem.UsedBytes), FormatBytes(snap.Mem.TotalBytes))
-	rows = append(rows, row{str.Mem, memR, snap.Mem.UsagePercent, loadColor(snap.Mem.UsagePercent, cfg.WarnThreshold, cfg.MemAlertThreshold, t, memBase)})
+	if cfg.FlyoutShowMem {
+		memR := fmt.Sprintf("%.0f%% · %s / %s", snap.Mem.UsagePercent, FormatBytes(snap.Mem.UsedBytes), FormatBytes(snap.Mem.TotalBytes))
+		rows = append(rows, row{str.Mem, memR, snap.Mem.UsagePercent, loadColor(snap.Mem.UsagePercent, cfg.WarnThreshold, cfg.MemAlertThreshold, t, memBase)})
+	}
 
-	if snap.GPU.Available {
+	if cfg.FlyoutShowGPU && snap.GPU.Available {
 		g := snap.GPU.Primary
 		gpuR := fmt.Sprintf("%.0f%%", g.UsagePercent)
 		if g.VRAMTotal > 0 {
 			gpuR += fmt.Sprintf(" · %s/%s", FormatBytes(g.VRAMUsed), FormatBytes(g.VRAMTotal))
 		}
-		if g.HasTemp {
-			gpuR += fmt.Sprintf(" · %.0f°C", g.TempC)
-		}
-		if g.HasPower && g.PowerW >= 1 {
-			gpuR += fmt.Sprintf(" · %.0fW", g.PowerW)
+		if cfg.FlyoutShowTemp {
+			if g.HasTemp {
+				gpuR += fmt.Sprintf(" · %.0f°C", g.TempC)
+			}
+			if g.HasPower && g.PowerW >= 1 {
+				gpuR += fmt.Sprintf(" · %.0fW", g.PowerW)
+			}
 		}
 		rows = append(rows, row{str.GPU, gpuR, g.UsagePercent, loadColor(g.UsagePercent, cfg.WarnThreshold, cfg.CPUAlertThreshold, t, gpuBase)})
 	}
 
-	diskR := fmt.Sprintf("%s %s  %s %s", str.ReadShort, FormatRateCompact(snap.Disk.ReadBps, NetUnitAuto), str.WriteShort, FormatRateCompact(snap.Disk.WriteBps, NetUnitAuto))
-	if len(snap.Disk.Drives) > 0 {
-		d0 := snap.Disk.Drives[0]
-		diskR += fmt.Sprintf(" · %s %s %s", d0.Letter, str.DiskFreeLabel, FormatBytes(d0.FreeBytes))
+	if cfg.FlyoutShowDisk {
+		diskR := fmt.Sprintf("%s %s  %s %s", str.ReadShort, FormatRateCompact(snap.Disk.ReadBps, NetUnitAuto), str.WriteShort, FormatRateCompact(snap.Disk.WriteBps, NetUnitAuto))
+		if len(snap.Disk.Drives) > 0 {
+			d0 := snap.Disk.Drives[0]
+			diskR += fmt.Sprintf(" · %s %s %s", d0.Letter, str.DiskFreeLabel, FormatBytes(d0.FreeBytes))
+		}
+		rows = append(rows, row{str.Disk, diskR, snap.Disk.ActivePct, loadColor(snap.Disk.ActivePct, cfg.WarnThreshold, 85, t, colorDiskPurple)})
 	}
-	rows = append(rows, row{str.Disk, diskR, snap.Disk.ActivePct, loadColor(snap.Disk.ActivePct, cfg.WarnThreshold, 85, t, colorDiskPurple)})
 
-	if snap.Power.HasBattery {
+	if cfg.FlyoutShowBattery && snap.Power.HasBattery {
 		rows = append(rows, row{str.Battery, batteryStatusLabel(snap.Power, str), float64(snap.Power.Percent), batteryColor(snap.Power.Percent, t)})
 	}
+
+	ly := computeFlyoutLayout(cfg, snap, str)
 
 	y := dip(30, scale)
 	rowStep := dip(30, scale)
@@ -855,11 +942,12 @@ func renderFlyoutSurface(surf *layeredSurface, cfg Config, t pluginsdk.Theme, ma
 		y += rowStep
 	}
 
-	cv.fillRoundedRect(padX, y+dip(2, scale), innerW, max(1, dip(1, scale)), 0, t.Border, 90)
-	netY := y + dip(6, scale)
-	sensorY := netY + dip(36, scale)
-	div2Y := sensorY + dip(20, scale)
-	cv.fillRoundedRect(padX, div2Y, innerW, max(1, dip(1, scale)), 0, t.Border, 90)
+	if ly.div1Dip >= 0 {
+		cv.fillRoundedRect(padX, dip(ly.div1Dip, scale), innerW, max(1, dip(1, scale)), 0, t.Border, 90)
+	}
+	if ly.div2Dip >= 0 {
+		cv.fillRoundedRect(padX, dip(ly.div2Dip, scale), innerW, max(1, dip(1, scale)), 0, t.Border, 90)
+	}
 
 	tp := surf.beginText()
 	if tp == nil {
@@ -880,41 +968,39 @@ func renderFlyoutSurface(surf *layeredSurface, cfg Config, t pluginsdk.Theme, ma
 	}
 
 	// Network summary
-	halfW := float32(innerW) / 2
-	tp.draw("↓ "+FormatRate(snap.Net.DownBps, cfg.NetUnit), float32(padX), float32(netY), halfW, float32(dip(16, scale)), dip(11, scale), true, downCol, 255, stringAlignNear)
-	tp.draw("↑ "+FormatRate(snap.Net.UpBps, cfg.NetUnit), float32(padX)+halfW, float32(netY), halfW, float32(dip(16, scale)), dip(11, scale), true, upCol, 255, stringAlignFar)
-	todayLine := fmt.Sprintf("%s ↓%s  ↑%s", str.Today, FormatBytes(snap.Net.TodayDownBytes), FormatBytes(snap.Net.TodayUpBytes))
-	if snap.Net.ActiveAdapter != "" {
-		todayLine += " · " + snap.Net.ActiveAdapter
+	if ly.showNet {
+		netY := dip(ly.netDip, scale)
+		halfW := float32(innerW) / 2
+		tp.draw("↓ "+FormatRate(snap.Net.DownBps, cfg.NetUnit), float32(padX), float32(netY), halfW, float32(dip(16, scale)), dip(11, scale), true, downCol, 255, stringAlignNear)
+		tp.draw("↑ "+FormatRate(snap.Net.UpBps, cfg.NetUnit), float32(padX)+halfW, float32(netY), halfW, float32(dip(16, scale)), dip(11, scale), true, upCol, 255, stringAlignFar)
+		todayLine := fmt.Sprintf("%s ↓%s  ↑%s", str.Today, FormatBytes(snap.Net.TodayDownBytes), FormatBytes(snap.Net.TodayUpBytes))
+		if snap.Net.ActiveAdapter != "" {
+			todayLine += " · " + snap.Net.ActiveAdapter
+		}
+		tp.draw(todayLine, float32(padX), float32(netY+dip(16, scale)), float32(innerW), float32(dip(15, scale)), dip(10, scale), false, t.TextMuted, 215, stringAlignNear)
 	}
-	tp.draw(todayLine, float32(padX), float32(netY+dip(16, scale)), float32(innerW), float32(dip(15, scale)), dip(10, scale), false, t.TextMuted, 215, stringAlignNear)
 
 	// Extra hardware info line
-	var infoParts []string
-	if snap.GPU.Available && snap.GPU.Primary.Name != "" {
-		infoParts = append(infoParts, snap.GPU.Primary.Name)
-	}
-	if snap.Temp.HasNVMeTemp {
-		infoParts = append(infoParts, fmt.Sprintf("SSD %.0f°C", snap.Temp.NVMeTempC))
-	}
-	if len(infoParts) > 0 {
-		tp.draw(strings.Join(infoParts, " · "), float32(padX), float32(sensorY), float32(innerW), float32(dip(16, scale)), dip(10, scale), false, t.TextMuted, 210, stringAlignNear)
+	if ly.showInfo {
+		tp.draw(strings.Join(ly.infoParts, " · "), float32(padX), float32(dip(ly.infoDip, scale)), float32(innerW), float32(dip(16, scale)), dip(10, scale), false, t.TextMuted, 210, stringAlignNear)
 	}
 
 	// Top 3 processes
-	procY := div2Y + dip(6, scale)
-	tp.draw(str.TopProcsTitle, float32(padX), float32(procY), float32(innerW), float32(dip(15, scale)), dip(10, scale), true, t.TextMuted, 230, stringAlignNear)
-	procY += dip(17, scale)
-	maxProcs := min(3, len(snap.TopCPU))
-	if maxProcs == 0 {
-		tp.draw("...", float32(padX), float32(procY), float32(innerW), float32(dip(15, scale)), dip(10, scale), false, t.TextMuted, 200, stringAlignNear)
-	} else {
-		for i := range maxProcs {
-			p := snap.TopCPU[i]
-			tp.draw(p.Name, float32(padX), float32(procY), float32(innerW-dip(106, scale)), float32(dip(15, scale)), dip(10, scale), false, t.Text, 235, stringAlignNear)
-			stat := fmt.Sprintf("%4.1f%%  %s", p.CPUPercent, FormatBytes(p.MemBytes))
-			tp.draw(stat, float32(padX+innerW-dip(106, scale)), float32(procY), float32(dip(106, scale)), float32(dip(15, scale)), dip(10, scale), false, t.TextMuted, 230, stringAlignFar)
-			procY += dip(16, scale)
+	if ly.showProcs {
+		procY := dip(ly.procDip, scale)
+		tp.draw(str.TopProcsTitle, float32(padX), float32(procY), float32(innerW), float32(dip(15, scale)), dip(10, scale), true, t.TextMuted, 230, stringAlignNear)
+		procY += dip(17, scale)
+		maxProcs := min(3, len(snap.TopCPU))
+		if maxProcs == 0 {
+			tp.draw("...", float32(padX), float32(procY), float32(innerW), float32(dip(15, scale)), dip(10, scale), false, t.TextMuted, 200, stringAlignNear)
+		} else {
+			for i := range maxProcs {
+				p := snap.TopCPU[i]
+				tp.draw(p.Name, float32(padX), float32(procY), float32(innerW-dip(106, scale)), float32(dip(15, scale)), dip(10, scale), false, t.Text, 235, stringAlignNear)
+				stat := fmt.Sprintf("%4.1f%%  %s", p.CPUPercent, FormatBytes(p.MemBytes))
+				tp.draw(stat, float32(padX+innerW-dip(106, scale)), float32(procY), float32(dip(106, scale)), float32(dip(15, scale)), dip(10, scale), false, t.TextMuted, 230, stringAlignFar)
+				procY += dip(16, scale)
+			}
 		}
 	}
 }

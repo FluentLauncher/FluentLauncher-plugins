@@ -62,6 +62,11 @@ type settingsCopy struct {
 	TaskbarItemsDesc  string
 	TaskbarHover      string
 	TaskbarHoverDesc  string
+	FlyoutGroup       string
+	FlyoutItems       string
+	FlyoutItemsDesc   string
+	FlyoutTempLabel   string
+	FlyoutProcsLabel  string
 	TaskbarGap        string
 	TaskbarFont       string
 	TaskbarOrder      string
@@ -127,7 +132,12 @@ func getSettingsCopy(lang langCode) settingsCopy {
 			TaskbarItems:      "Taskbar Items",
 			TaskbarItemsDesc:  "Uncheck CPU & RAM to keep a minimal net-speed-only bar",
 			TaskbarHover:      "Hover Detail Popup",
-			TaskbarHoverDesc:  "Show full CPU/RAM/GPU/Disk/Process flyout on mouse hover",
+			TaskbarHoverDesc:  "Show detailed hardware flyout on taskbar hover; turn off to disable",
+			FlyoutGroup:       "Hover Detail Flyout",
+			FlyoutItems:       "Flyout Visible Items",
+			FlyoutItemsDesc:   "Click chips to choose which sections appear in the hover popup",
+			FlyoutTempLabel:   "Temp & Info",
+			FlyoutProcsLabel:  "Top Processes",
 			TaskbarGap:        "Column Gap",
 			TaskbarFont:       "Taskbar Font Size",
 			TaskbarOrder:      "Net Speed Row Order",
@@ -191,7 +201,12 @@ func getSettingsCopy(lang langCode) settingsCopy {
 			TaskbarItems:      "工作列顯示項目",
 			TaskbarItemsDesc:  "取消 CPU 與記憶體即可變為「僅顯示網速」極簡模式",
 			TaskbarHover:      "懸停彈出詳細浮窗",
-			TaskbarHoverDesc:  "滑鼠移到工作列監控時展開完整硬體與處理程序詳情",
+			TaskbarHoverDesc:  "滑鼠移到工作列監控時展開硬體詳情，關閉後不再彈出",
+			FlyoutGroup:       "工作列懸停詳細浮窗",
+			FlyoutItems:       "浮窗顯示項目",
+			FlyoutItemsDesc:   "點擊標籤獨立開關懸停浮窗中的各項內容（如電池、磁碟、處理程序）",
+			FlyoutTempLabel:   "溫度與硬體資訊",
+			FlyoutProcsLabel:  "高佔用處理程序",
 			TaskbarGap:        "列間距",
 			TaskbarFont:       "工作列字號",
 			TaskbarOrder:      "網速上下行順序",
@@ -255,7 +270,12 @@ func getSettingsCopy(lang langCode) settingsCopy {
 			TaskbarItems:      "任务栏显示项",
 			TaskbarItemsDesc:  "取消勾选 CPU 与内存即可实现「仅显示网速」极简条",
 			TaskbarHover:      "悬停弹出详细硬件浮窗",
-			TaskbarHoverDesc:  "鼠标移至任务栏监控上自动展开 CPU/内存/GPU/磁盘/进程详情",
+			TaskbarHoverDesc:  "鼠标移至任务栏监控上时自动展开详情，关闭后不再弹出",
+			FlyoutGroup:       "任务栏悬停详细浮窗",
+			FlyoutItems:       "浮窗显示项",
+			FlyoutItemsDesc:   "点击标签独立开关浮窗中的各项内容（如电池、磁盘、高占用进程）",
+			FlyoutTempLabel:   "温度与硬件信息",
+			FlyoutProcsLabel:  "高占用进程",
 			TaskbarGap:        "列间距",
 			TaskbarFont:       "任务栏字号",
 			TaskbarOrder:      "网速上下行顺序",
@@ -518,14 +538,6 @@ func buildSettingsTaskbarBlocks(cfg Config, sc settingsCopy, str uiStrings) []pl
 		{
 			Kind: pluginsdk.BlockControl,
 			Control: &pluginsdk.ViewControl{
-				ID: "taskbarHoverFlyout", Kind: pluginsdk.ControlSwitch,
-				Title: sc.TaskbarHover, Description: sc.TaskbarHoverDesc,
-				BoolValue: cfg.TaskbarHoverFlyout,
-			},
-		},
-		{
-			Kind: pluginsdk.BlockControl,
-			Control: &pluginsdk.ViewControl{
 				ID: "taskbarNetOrder", Kind: pluginsdk.ControlSelect,
 				Title: sc.TaskbarOrder, TextValue: cfg.TaskbarNetOrder,
 				Options: []pluginsdk.ViewControlOption{
@@ -561,9 +573,66 @@ func buildSettingsTaskbarBlocks(cfg Config, sc settingsCopy, str uiStrings) []pl
 		},
 	}
 
+	flyoutItems := []pluginsdk.ViewBlock{
+		{
+			Kind: pluginsdk.BlockControl,
+			Control: &pluginsdk.ViewControl{
+				ID: "taskbarHoverFlyout", Kind: pluginsdk.ControlSwitch,
+				Title: sc.TaskbarHover, Description: sc.TaskbarHoverDesc,
+				Span: 2, BoolValue: cfg.TaskbarHoverFlyout,
+			},
+		},
+	}
+	if cfg.TaskbarHoverFlyout {
+		var flySelected []string
+		if cfg.FlyoutShowCPU {
+			flySelected = append(flySelected, "cpu")
+		}
+		if cfg.FlyoutShowMem {
+			flySelected = append(flySelected, "mem")
+		}
+		if cfg.FlyoutShowGPU {
+			flySelected = append(flySelected, "gpu")
+		}
+		if cfg.FlyoutShowDisk {
+			flySelected = append(flySelected, "disk")
+		}
+		if cfg.FlyoutShowBattery {
+			flySelected = append(flySelected, "battery")
+		}
+		if cfg.FlyoutShowNet {
+			flySelected = append(flySelected, "net")
+		}
+		if cfg.FlyoutShowTemp {
+			flySelected = append(flySelected, "temp")
+		}
+		if cfg.FlyoutShowProcs {
+			flySelected = append(flySelected, "procs")
+		}
+		flyoutItems = append(flyoutItems, pluginsdk.ViewBlock{
+			Kind: pluginsdk.BlockControl,
+			Control: &pluginsdk.ViewControl{
+				ID: "flyoutItems", Kind: pluginsdk.ControlChips,
+				Title: sc.FlyoutItems, Description: sc.FlyoutItemsDesc,
+				Span: 2, Selected: flySelected,
+				Options: []pluginsdk.ViewControlOption{
+					{Value: "cpu", Label: str.CPU},
+					{Value: "mem", Label: str.Mem},
+					{Value: "gpu", Label: str.GPU},
+					{Value: "disk", Label: str.Disk},
+					{Value: "battery", Label: str.Battery},
+					{Value: "net", Label: str.Net},
+					{Value: "temp", Label: sc.FlyoutTempLabel},
+					{Value: "procs", Label: sc.FlyoutProcsLabel},
+				},
+			},
+		})
+	}
+
 	return []pluginsdk.ViewBlock{
 		top,
 		{Kind: pluginsdk.BlockGrid, ID: "taskbar-grid", Columns: 2, Children: gridItems},
+		{Kind: pluginsdk.BlockGrid, ID: "flyout-grid", Title: sc.FlyoutGroup, Columns: 2, Children: flyoutItems},
 	}
 }
 
@@ -788,6 +857,26 @@ func (v *viewManager) handleSettingsChange(ctx context.Context, targetID, value 
 			updates["taskbarShowNet"] = cfg.TaskbarShowNet
 			updates["taskbarShowTemp"] = cfg.TaskbarShowTemp
 		}
+	case "flyoutItems":
+		var sel []string
+		if json.Unmarshal([]byte(value), &sel) == nil {
+			cfg.FlyoutShowCPU = slices.Contains(sel, "cpu")
+			cfg.FlyoutShowMem = slices.Contains(sel, "mem")
+			cfg.FlyoutShowGPU = slices.Contains(sel, "gpu")
+			cfg.FlyoutShowDisk = slices.Contains(sel, "disk")
+			cfg.FlyoutShowBattery = slices.Contains(sel, "battery")
+			cfg.FlyoutShowNet = slices.Contains(sel, "net")
+			cfg.FlyoutShowTemp = slices.Contains(sel, "temp")
+			cfg.FlyoutShowProcs = slices.Contains(sel, "procs")
+			updates["flyoutShowCPU"] = cfg.FlyoutShowCPU
+			updates["flyoutShowMem"] = cfg.FlyoutShowMem
+			updates["flyoutShowGPU"] = cfg.FlyoutShowGPU
+			updates["flyoutShowDisk"] = cfg.FlyoutShowDisk
+			updates["flyoutShowBattery"] = cfg.FlyoutShowBattery
+			updates["flyoutShowNet"] = cfg.FlyoutShowNet
+			updates["flyoutShowTemp"] = cfg.FlyoutShowTemp
+			updates["flyoutShowProcs"] = cfg.FlyoutShowProcs
+		}
 	case "floatFontScale":
 		if f, ok := parseFloat(0.8, 1.4); ok {
 			cfg.FloatFontScale = f
@@ -956,6 +1045,14 @@ func (v *viewManager) resetAllDefaults() {
 		"taskbarFontSize":    def.TaskbarFontSize,
 		"taskbarNetOrder":    def.TaskbarNetOrder,
 		"taskbarOffsetX":     def.TaskbarOffsetX,
+		"flyoutShowCPU":      def.FlyoutShowCPU,
+		"flyoutShowMem":      def.FlyoutShowMem,
+		"flyoutShowGPU":      def.FlyoutShowGPU,
+		"flyoutShowDisk":     def.FlyoutShowDisk,
+		"flyoutShowBattery":  def.FlyoutShowBattery,
+		"flyoutShowNet":      def.FlyoutShowNet,
+		"flyoutShowTemp":     def.FlyoutShowTemp,
+		"flyoutShowProcs":    def.FlyoutShowProcs,
 		"colorNetDown":       def.ColorNetDown,
 		"colorNetUp":         def.ColorNetUp,
 		"colorCPU":           def.ColorCPU,

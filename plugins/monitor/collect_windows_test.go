@@ -227,8 +227,32 @@ func TestDynamicSettingsViewTabsConditionalAndEvents(t *testing.T) {
 	res, err = h.HandleViewEvent(context.Background(), pluginsdk.ViewEvent{
 		SessionID: "sv1", ViewID: viewIDSettings, Type: pluginsdk.ViewEventChange, TargetID: "showTaskbar", Value: "true",
 	})
-	if err != nil || res.View == nil || len(res.View.Blocks) != 2 {
-		t.Fatalf("expected expanded taskbar grid after enabling, got %+v err=%v", res, err)
+	if err != nil || res.View == nil || len(res.View.Blocks) != 3 {
+		t.Fatalf("expected expanded taskbar & flyout grids after enabling, got %+v err=%v", res, err)
+	}
+	if len(res.View.Blocks[2].Children) != 2 {
+		t.Fatalf("expected flyout switch + items chips when taskbarHoverFlyout=true, got %d", len(res.View.Blocks[2].Children))
+	}
+
+	// Hide battery, disk, gpu, temp, and processes from hover flyout.
+	_, err = h.HandleViewEvent(context.Background(), pluginsdk.ViewEvent{
+		SessionID: "sv1", ViewID: viewIDSettings, Type: pluginsdk.ViewEventChange, TargetID: "flyoutItems", Value: `["cpu","mem","net"]`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotFly := h.getConfig()
+	if !gotFly.FlyoutShowCPU || !gotFly.FlyoutShowMem || !gotFly.FlyoutShowNet ||
+		gotFly.FlyoutShowGPU || gotFly.FlyoutShowDisk || gotFly.FlyoutShowBattery || gotFly.FlyoutShowTemp || gotFly.FlyoutShowProcs {
+		t.Fatalf("unexpected flyout item toggles: %+v", gotFly)
+	}
+
+	// Disabling hover flyout collapses its item chips.
+	res, err = h.HandleViewEvent(context.Background(), pluginsdk.ViewEvent{
+		SessionID: "sv1", ViewID: viewIDSettings, Type: pluginsdk.ViewEventChange, TargetID: "taskbarHoverFlyout", Value: "false",
+	})
+	if err != nil || res.View == nil || len(res.View.Blocks[2].Children) != 1 {
+		t.Fatalf("expected collapsed flyout grid when taskbarHoverFlyout=false, got %+v err=%v", res, err)
 	}
 
 	// Change taskbar items via chips to net-only, and adjust gap slider to 18.
@@ -407,6 +431,59 @@ func TestHideTaskbarDestroysAndRecreatesWindow(t *testing.T) {
 	}
 	if firstValidAfterHide {
 		t.Fatalf("expected first taskbar HWND %#x destroyed on hideTaskbar", firstHwnd)
+	}
+}
+
+func TestFlyoutLayoutConfigurableVisibility(t *testing.T) {
+	str := getStrings(langZhHans)
+	snap := Snapshot{
+		GPU: GPUMetrics{
+			Available: true,
+			Primary:   GPUAdapter{Name: "RTX 3070", UsagePercent: 25},
+		},
+		Power: PowerMetrics{HasBattery: true, Percent: 85},
+		Temp:  TempMetrics{HasCPUTemp: true, CPUTempC: 55, HasNVMeTemp: true, NVMeTempC: 42},
+		TopCPU: []ProcessEntry{
+			{Name: "a.exe", CPUPercent: 10},
+			{Name: "b.exe", CPUPercent: 5},
+			{Name: "c.exe", CPUPercent: 2},
+		},
+	}
+
+	fullCfg := DefaultConfig()
+	full := computeFlyoutLayout(fullCfg, snap, str)
+	if full.barCount != 5 || !full.showNet || !full.showInfo || !full.showProcs || full.div1Dip < 0 || full.div2Dip < 0 {
+		t.Fatalf("unexpected full flyout layout: %+v", full)
+	}
+
+	// Hide battery -> shrinks by exactly 30 DIP.
+	noBatCfg := fullCfg
+	noBatCfg.FlyoutShowBattery = false
+	noBat := computeFlyoutLayout(noBatCfg, snap, str)
+	if noBat.barCount != 4 || full.totalDip-noBat.totalDip != 30 {
+		t.Fatalf("expected hiding battery to reduce height by 30 dip: full=%d noBat=%d bars=%d",
+			full.totalDip, noBat.totalDip, noBat.barCount)
+	}
+
+	// Net-only flyout -> no bars, no info line, no procs, no dividers.
+	netOnly := ParseConfig(map[string]any{
+		"flyoutShowCPU":     false,
+		"flyoutShowMem":     false,
+		"flyoutShowGPU":     false,
+		"flyoutShowDisk":    false,
+		"flyoutShowBattery": false,
+		"flyoutShowNet":     true,
+		"flyoutShowTemp":    false,
+		"flyoutShowProcs":   false,
+	})
+	netLy := computeFlyoutLayout(netOnly, snap, str)
+	if netLy.barCount != 0 || !netLy.showNet || netLy.showInfo || netLy.showProcs || netLy.div1Dip >= 0 || netLy.div2Dip >= 0 {
+		t.Fatalf("unexpected net-only flyout layout: %+v", netLy)
+	}
+	szFull := measureFlyoutSize(fullCfg, snap, 1.0, str)
+	szNet := measureFlyoutSize(netOnly, snap, 1.0, str)
+	if szNet.h >= szFull.h || szNet.h <= 40 {
+		t.Fatalf("unexpected measured flyout heights: full=%d netOnly=%d", szFull.h, szNet.h)
 	}
 }
 

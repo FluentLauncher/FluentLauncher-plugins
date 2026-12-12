@@ -54,6 +54,16 @@ type Config struct {
 	TaskbarNetOrder    string
 	TaskbarOffsetX     int
 
+	// Taskbar Hover Flyout Customization
+	FlyoutShowCPU     bool
+	FlyoutShowMem     bool
+	FlyoutShowGPU     bool
+	FlyoutShowDisk    bool
+	FlyoutShowBattery bool
+	FlyoutShowNet     bool
+	FlyoutShowTemp    bool
+	FlyoutShowProcs   bool
+
 	// Custom Hex Colors (#RRGGBB, empty = auto/theme)
 	ColorNetDown     string
 	ColorNetUp       string
@@ -101,6 +111,14 @@ func DefaultConfig() Config {
 		TaskbarFontSize:    11,
 		TaskbarNetOrder:    NetOrderUpTop,
 		TaskbarOffsetX:     0,
+		FlyoutShowCPU:      true,
+		FlyoutShowMem:      true,
+		FlyoutShowGPU:      true,
+		FlyoutShowDisk:     true,
+		FlyoutShowBattery:  true,
+		FlyoutShowNet:      true,
+		FlyoutShowTemp:     true,
+		FlyoutShowProcs:    true,
 		WarnThreshold:      65,
 		AlertEnabled:       false,
 		CPUAlertThreshold:  90,
@@ -183,6 +201,15 @@ func ParseConfig(values map[string]any) Config {
 		cfg.TaskbarNetOrder = ord
 	}
 	cfg.TaskbarOffsetX = int(clampFloat(getFloat("taskbarOffsetX", float64(cfg.TaskbarOffsetX)), -800, 800))
+
+	cfg.FlyoutShowCPU = getBool("flyoutShowCPU", cfg.FlyoutShowCPU)
+	cfg.FlyoutShowMem = getBool("flyoutShowMem", cfg.FlyoutShowMem)
+	cfg.FlyoutShowGPU = getBool("flyoutShowGPU", cfg.FlyoutShowGPU)
+	cfg.FlyoutShowDisk = getBool("flyoutShowDisk", cfg.FlyoutShowDisk)
+	cfg.FlyoutShowBattery = getBool("flyoutShowBattery", cfg.FlyoutShowBattery)
+	cfg.FlyoutShowNet = getBool("flyoutShowNet", cfg.FlyoutShowNet)
+	cfg.FlyoutShowTemp = getBool("flyoutShowTemp", cfg.FlyoutShowTemp)
+	cfg.FlyoutShowProcs = getBool("flyoutShowProcs", cfg.FlyoutShowProcs)
 
 	cfg.ColorNetDown = strings.TrimSpace(getString("colorNetDown", cfg.ColorNetDown))
 	cfg.ColorNetUp = strings.TrimSpace(getString("colorNetUp", cfg.ColorNetUp))

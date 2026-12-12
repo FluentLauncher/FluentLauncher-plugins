@@ -335,7 +335,7 @@ func (d *desktopUI) onWatchTick() {
 			if d.hoverSince.IsZero() {
 				d.hoverSince = now
 			} else if now.Sub(d.hoverSince) >= 240*time.Millisecond {
-				snap, _, _, _ := d.collector.Latest(d.cfg, true)
+				snap, _, _, _ := d.collector.Latest(d.cfg, d.cfg.FlyoutShowProcs)
 				d.paintFlyout(snap, tbRect, true)
 			}
 		}
@@ -355,7 +355,7 @@ func (d *desktopUI) onTimerTick() {
 	wantFloat := d.cfg.ShowFloat
 	wantTaskbar := d.cfg.ShowTaskbar
 	wantViews := d.hasViews.Load()
-	wantProcs := wantViews || d.flyoutVisible
+	wantProcs := wantViews || (d.flyoutVisible && d.cfg.FlyoutShowProcs)
 	if !wantFloat && !wantTaskbar && !wantViews {
 		d.hideWidget(d.floatHwnd)
 		d.hideTaskbar()
@@ -407,7 +407,7 @@ func (d *desktopUI) syncWindows(forceMaterial bool) {
 	if !d.cfg.ShowFloat && !d.cfg.ShowTaskbar {
 		return
 	}
-	snap, cpuH, gpuH, netH := d.collector.Latest(d.cfg, d.flyoutVisible)
+	snap, cpuH, gpuH, netH := d.collector.Latest(d.cfg, d.flyoutVisible && d.cfg.FlyoutShowProcs)
 	if d.cfg.HideOnFullscreen && isFullscreenActive(d.floatHwnd, d.taskbarHwnd) {
 		d.hideWidget(d.floatHwnd)
 		d.hideTaskbar()
@@ -610,7 +610,7 @@ func (d *desktopUI) paintFlyout(snap Snapshot, tbRect image.Rectangle, forceMate
 	}
 	scale := uiScaleForWindow(d.taskbarHwnd)
 	str := getStrings(d.lang)
-	sz := measureFlyoutSize(snap, scale)
+	sz := measureFlyoutSize(d.cfg, snap, scale, str)
 	resized := d.flyoutSurf == nil || d.flyoutSurf.w != sz.w || d.flyoutSurf.h != sz.h
 	if resized {
 		if d.flyoutSurf != nil {

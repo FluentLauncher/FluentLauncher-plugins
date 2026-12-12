@@ -35,7 +35,7 @@ var entries = []menuEntry{
 	{"show", "显示全部贴图", "恢复之前隐藏的图片"},
 	{"hide", "隐藏全部贴图", "仅隐藏，图片继续保留在内存"},
 	{"close", "关闭全部贴图", "释放所有贴图，不保留历史"},
-	{"settings", "截图与贴图设置", "再次截图包含贴图、新贴图阴影；配置自动保存"},
+	{"settings", "截图与贴图设置", "截图、贴图阴影、窗口吸附、录屏参数与标注默认样式；配置自动保存"},
 }
 
 func (h handler) Query(ctx context.Context, q pluginsdk.Query) ([]pluginsdk.Result, error) {
@@ -99,6 +99,13 @@ func (h handler) execute(ctx context.Context, id string, waitSurface bool) error
 	}
 	if seconds := delaySeconds[id]; seconds > 0 {
 		return h.desktop.post(func() { h.desktop.toggleDelay(seconds) })
+	}
+	if id == "settings" {
+		if host := h.desktop.currentHost(); host != nil && host.Supports("view.open", 1) {
+			if err := pluginsdk.OpenHostView(ctx, host, viewIDSettings, nil, true); err == nil {
+				return nil
+			}
+		}
 	}
 	return h.desktop.post(func() { h.desktop.command(id) })
 }

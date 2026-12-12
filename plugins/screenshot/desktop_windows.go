@@ -30,6 +30,7 @@ type desktop struct {
 	recording   *recordWindow
 	delaying    *delayWindow
 	preferences preferences
+	settings    settingsStore
 	theme       pluginsdk.Theme
 	popups      map[uintptr]*popupWindow
 	menuRoot    *popupWindow

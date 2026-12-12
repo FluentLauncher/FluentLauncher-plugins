@@ -246,9 +246,13 @@ type preferences struct {
 func preferencesPath() string {
 	return filepath.Join(os.Getenv("LOCALAPPDATA"), "FluentLauncher", "plugin-data", "official.screenshot", "settings.json")
 }
+func defaultPreferences() preferences {
+	return preferences{IncludePins: true, NewPinShadow: true, SnapWindows: true, SnapElements: true, Recording: defaultRecordPreferences()}
+}
+
 func loadPreferences() preferences {
 	// Fields missing from an older file keep their defaults.
-	p := preferences{IncludePins: true, NewPinShadow: true, SnapWindows: true, SnapElements: true, Recording: defaultRecordPreferences()}
+	p := defaultPreferences()
 	if data, err := os.ReadFile(preferencesPath()); err == nil {
 		_ = json.Unmarshal(data, &p)
 	}

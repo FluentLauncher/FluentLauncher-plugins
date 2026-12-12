@@ -1,9 +1,15 @@
 {
   "id": "official.screenshot",
   "name": "截图与贴图",
-  "version": "1.13.2",
+  "version": "1.14.0",
   "protocolVersion": 1,
+  "settingsView": "settings",
   "executable": "screenshot.exe",
+  "hostServices": [
+    "view.open",
+    "view.update",
+    "view.close"
+  ],
   "keywords": [
     "截图",
     "screenshot",

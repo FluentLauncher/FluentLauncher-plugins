@@ -27,7 +27,7 @@ type GoogleTranslator struct {
 func NewGoogleTranslator() *GoogleTranslator {
 	return &GoogleTranslator{
 		Endpoint: defaultGoogleGTXEndpoint,
-		Client:   &http.Client{Timeout: 8 * time.Second},
+		Client:   SharedHTTPClient(8 * time.Second),
 	}
 }
 
@@ -49,7 +49,7 @@ func (g *GoogleTranslator) Translate(ctx context.Context, req Request) (*RichEnt
 	}
 	client := g.Client
 	if client == nil {
-		client = &http.Client{Timeout: 8 * time.Second}
+		client = SharedHTTPClient(8 * time.Second)
 	}
 
 	params := url.Values{}

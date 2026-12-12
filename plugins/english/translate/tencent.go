@@ -42,7 +42,7 @@ func NewTencentTranslator(secretID, secretKey string) *TencentTranslator {
 		SecretKey: strings.TrimSpace(secretKey),
 		Region:    tencentRegion,
 		Endpoint:  defaultTencentEndpoint,
-		Client:    &http.Client{Timeout: 8 * time.Second},
+		Client:    SharedHTTPClient(8 * time.Second),
 		NowFunc:   time.Now,
 	}
 }
@@ -95,7 +95,7 @@ func (t *TencentTranslator) Translate(ctx context.Context, req Request) (*RichEn
 	}
 	client := t.Client
 	if client == nil {
-		client = &http.Client{Timeout: 8 * time.Second}
+		client = SharedHTTPClient(8 * time.Second)
 	}
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))

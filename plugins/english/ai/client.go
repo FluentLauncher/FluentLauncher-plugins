@@ -51,7 +51,7 @@ func NewClient(cfg Config) *Client {
 		BaseURL: strings.TrimSpace(cfg.BaseURL),
 		APIKey:  strings.TrimSpace(cfg.APIKey),
 		Model:   strings.TrimSpace(cfg.Model),
-		HTTP:    &http.Client{Timeout: 25 * time.Second},
+		HTTP:    translate.SharedHTTPClient(25 * time.Second),
 	}
 }
 

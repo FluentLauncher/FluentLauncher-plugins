@@ -36,6 +36,9 @@ func (m *settingsMockHost) Call(_ context.Context, service string, params any, _
 			m.saved = map[string]any{}
 		}
 		if payload, ok := params.(map[string]any); ok {
+			if k, ok := payload["key"].(string); ok && k != "" {
+				m.saved[k] = payload["value"]
+			}
 			if vals, ok := payload["values"].(map[string]any); ok {
 				for k, v := range vals {
 					m.saved[k] = v

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -109,38 +110,168 @@ func IsSingleWord(text string) bool {
 	return hasLetter
 }
 
-// AutoTranslator tries primary (Edge/Bing free) first and falls back to secondary (Google gtx) on failure.
+const defaultAutoHedgeDelay = 350 * time.Millisecond
+
+type cooldownReporter interface {
+	InCooldown() bool
+}
+
+// AutoTranslator tries primary (Edge/Bing free) first, hedges with secondary (Google gtx)
+// when primary stalls past HedgeDelay or fails, and deprioritizes endpoints in cooldown.
 type AutoTranslator struct {
-	Primary  Translator
-	Fallback Translator
+	Primary    Translator
+	Fallback   Translator
+	HedgeDelay time.Duration
 }
 
 func (a *AutoTranslator) Name() string { return "auto" }
 
 func (a *AutoTranslator) Translate(ctx context.Context, req Request) (*RichEntry, error) {
-	var primaryErr error
-	if a.Primary != nil {
-		entry, err := a.Primary.Translate(ctx, req)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	first, second := a.Primary, a.Fallback
+	if first == nil && second == nil {
+		return nil, errors.New("未配置可用翻译服务")
+	}
+	if first == nil {
+		first, second = second, nil
+	} else if second != nil {
+		if cr, ok := first.(cooldownReporter); ok && cr.InCooldown() {
+			first, second = second, first
+		}
+	}
+	if second == nil {
+		entry, err := first.Translate(ctx, req)
 		if err == nil && entry != nil && strings.TrimSpace(entry.Translation) != "" {
 			return entry, nil
 		}
-		primaryErr = err
-		if ctx.Err() != nil {
+		if err != nil {
+			return nil, err
+		}
+		return nil, errors.New("翻译返回空结果")
+	}
+
+	hedge := a.HedgeDelay
+	if hedge == 0 {
+		hedge = defaultAutoHedgeDelay
+	}
+
+	type attempt struct {
+		entry *RichEntry
+		err   error
+	}
+	valid := func(r attempt) bool {
+		return r.err == nil && r.entry != nil && strings.TrimSpace(r.entry.Translation) != ""
+	}
+
+	raceCtx, raceCancel := context.WithCancel(ctx)
+	defer raceCancel()
+
+	ch1 := make(chan attempt, 1)
+	go func() {
+		entry, err := first.Translate(raceCtx, req)
+		ch1 <- attempt{entry: entry, err: err}
+	}()
+
+	var firstErr error
+	var firstDone bool
+
+	if hedge > 0 {
+		timer := time.NewTimer(hedge)
+		select {
+		case r1 := <-ch1:
+			timer.Stop()
+			if valid(r1) {
+				return r1.entry, nil
+			}
+			firstErr = r1.err
+			firstDone = true
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+			// Primary has not finished within hedge delay; launch fallback concurrently.
+		}
+	} else {
+		select {
+		case r1 := <-ch1:
+			if valid(r1) {
+				return r1.entry, nil
+			}
+			firstErr = r1.err
+			firstDone = true
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 	}
-	if a.Fallback != nil {
-		entry, err := a.Fallback.Translate(ctx, req)
-		if err == nil && entry != nil && strings.TrimSpace(entry.Translation) != "" {
-			return entry, nil
+
+	ch2 := make(chan attempt, 1)
+	go func() {
+		entry, err := second.Translate(raceCtx, req)
+		ch2 <- attempt{entry: entry, err: err}
+	}()
+
+	if firstDone {
+		select {
+		case r2 := <-ch2:
+			if valid(r2) {
+				return r2.entry, nil
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if firstErr != nil {
+				return nil, fmt.Errorf("默认翻译失败 (主服务: %v; 回退服务: %w)", firstErr, r2.err)
+			}
+			return nil, r2.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
-		if primaryErr != nil {
-			return nil, fmt.Errorf("默认翻译失败 (主服务: %v; 回退服务: %w)", primaryErr, err)
-		}
-		return nil, err
 	}
-	if primaryErr != nil {
-		return nil, primaryErr
+
+	var secondErr error
+	var secondDone bool
+	for !(firstDone && secondDone) {
+		select {
+		case r1 := <-ch1:
+			ch1 = nil
+			firstDone = true
+			if valid(r1) {
+				raceCancel()
+				return r1.entry, nil
+			}
+			firstErr = r1.err
+		case r2 := <-ch2:
+			ch2 = nil
+			secondDone = true
+			if valid(r2) {
+				raceCancel()
+				return r2.entry, nil
+			}
+			secondErr = r2.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if firstErr != nil && secondErr != nil {
+		return nil, fmt.Errorf("默认翻译失败 (主服务: %v; 回退服务: %w)", firstErr, secondErr)
+	}
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	if secondErr != nil {
+		return nil, secondErr
 	}
 	return nil, errors.New("未配置可用翻译服务")
 }

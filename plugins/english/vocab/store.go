@@ -359,11 +359,6 @@ func (s *Store) saveLocked() error {
 		os.Remove(tmpPath)
 		return err
 	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		os.Remove(tmpPath)
-		return err
-	}
 	if err := tmp.Close(); err != nil {
 		os.Remove(tmpPath)
 		return err

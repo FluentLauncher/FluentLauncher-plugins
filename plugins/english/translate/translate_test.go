@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -324,4 +325,119 @@ type stubTranslator struct {
 func (s *stubTranslator) Name() string { return s.name }
 func (s *stubTranslator) Translate(context.Context, Request) (*RichEntry, error) {
 	return s.entry, s.err
+}
+
+type delayedTranslator struct {
+	name  string
+	delay time.Duration
+	entry *RichEntry
+	err   error
+}
+
+func (d *delayedTranslator) Name() string { return d.name }
+func (d *delayedTranslator) Translate(ctx context.Context, _ Request) (*RichEntry, error) {
+	timer := time.NewTimer(d.delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+		return d.entry, d.err
+	}
+}
+
+func TestEdgeBingSingleflightHandshake(t *testing.T) {
+	var pageHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/translator":
+			pageHits.Add(1)
+			time.Sleep(40 * time.Millisecond)
+			_, _ = w.Write([]byte(`<script>IG:"TESTIG",params_AbusePreventionHelper = [1700000000,"tok_sf",3600000];</script><div data-iid="translator.5023"></div>`))
+		case "/ttranslatev3":
+			_, _ = w.Write([]byte(`[{"translations":[{"text":"你好","to":"zh-Hans"}]}]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	tr := NewEdgeTranslator()
+	tr.BingHosts = []string{srv.URL}
+	tr.EdgeAuthURL = ""
+	tr.EdgeTranslateURL = ""
+	tr.Client = srv.Client()
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := tr.Translate(context.Background(), Request{Text: "hello"}); err != nil {
+				t.Errorf("concurrent Translate failed: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if hits := pageHits.Load(); hits != 1 {
+		t.Fatalf("expected singleflight /translator fetch = 1, got %d", hits)
+	}
+}
+
+func TestAutoTranslatorHedgedRace(t *testing.T) {
+	slowPrimary := &delayedTranslator{
+		name:  "slow-primary",
+		delay: 400 * time.Millisecond,
+		entry: &RichEntry{Query: "hello", Translation: "慢结果", Source: "primary"},
+	}
+	fastFallback := &delayedTranslator{
+		name:  "fast-fallback",
+		delay: 15 * time.Millisecond,
+		entry: &RichEntry{Query: "hello", Translation: "快结果", Source: "fallback"},
+	}
+
+	auto := &AutoTranslator{
+		Primary:    slowPrimary,
+		Fallback:   fastFallback,
+		HedgeDelay: 30 * time.Millisecond,
+	}
+	start := time.Now()
+	got, err := auto.Translate(context.Background(), Request{Text: "hello"})
+	if err != nil {
+		t.Fatalf("hedged Translate failed: %v", err)
+	}
+	if got.Translation != "快结果" {
+		t.Fatalf("expected fast fallback to win hedge race, got %+v", got)
+	}
+	if elapsed := time.Since(start); elapsed >= 250*time.Millisecond {
+		t.Fatalf("hedged race took too long: %v", elapsed)
+	}
+}
+
+func TestCacheNegativeAndAsyncWrite(t *testing.T) {
+	dir := t.TempDir()
+	c := NewCache(dir)
+	c.SetAsyncWrite(true)
+	defer c.Close()
+
+	var out RichEntry
+	if c.Get("tr", "missing-key", &out) {
+		t.Fatal("expected miss")
+	}
+	c.SetNegative("freedict", "notfoundword", time.Minute)
+	if !c.IsNegative("freedict", "notfoundword") {
+		t.Fatal("expected negative cache hit")
+	}
+
+	c.Set("tr", "async-key", RichEntry{Query: "hi", Translation: "嗨"})
+	if !c.Get("tr", "async-key", &out) || out.Translation != "嗨" {
+		t.Fatalf("expected immediate memory hit, got %+v", out)
+	}
+	c.Flush()
+
+	c2 := NewCache(dir)
+	var diskOut RichEntry
+	if !c2.Get("tr", "async-key", &diskOut) || diskOut.Translation != "嗨" {
+		t.Fatalf("expected flushed disk hit, got %+v", diskOut)
+	}
 }

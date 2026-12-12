@@ -17,10 +17,12 @@ import (
 )
 
 const (
-	defaultBingHosts       = "https://cn.bing.com,https://www.bing.com"
-	defaultEdgeAuthURL     = "https://edge.microsoft.com/translate/auth"
-	defaultEdgeTranslateEP = "https://api-edge.cognitive.microsofttranslator.com/translate"
-	edgeBrowserUA          = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
+	defaultBingHosts         = "https://cn.bing.com,https://www.bing.com"
+	defaultEdgeAuthURL       = "https://edge.microsoft.com/translate/auth"
+	defaultEdgeTranslateEP   = "https://api-edge.cognitive.microsofttranslator.com/translate"
+	edgeBrowserUA            = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
+	endpointFailThreshold    = 2
+	endpointCooldownDuration = 3 * time.Minute
 )
 
 var (
@@ -44,8 +46,20 @@ type edgeJWT struct {
 	fetchedAt time.Time
 }
 
+type bingSessionFlight struct {
+	done chan struct{}
+	sess *bingSession
+	err  error
+}
+
+type edgeJWTFlight struct {
+	done  chan struct{}
+	token string
+	err   error
+}
+
 // EdgeTranslator calls keyless Microsoft Bing/Edge translation endpoints (China-accessible)
-// with short-lived session/JWT caching.
+// with short-lived session/JWT caching, singleflight handshakes, and endpoint cooldowns.
 type EdgeTranslator struct {
 	// BingHosts overrides the Bing base URLs tried in order (defaults to cn.bing.com then www.bing.com).
 	BingHosts []string
@@ -54,14 +68,21 @@ type EdgeTranslator struct {
 	EdgeTranslateURL string
 	Client           *http.Client
 
-	mu      sync.Mutex
-	bing    *bingSession
-	jwt     *edgeJWT
-	jarInit sync.Once
-	jar     http.CookieJar
+	mu                sync.Mutex
+	bing              *bingSession
+	jwt               *edgeJWT
+	bingFlight        *bingSessionFlight
+	jwtFlight         *edgeJWTFlight
+	hostCooldown      map[string]time.Time
+	bingFails         int
+	bingCooldownUntil time.Time
+	jwtFails          int
+	jwtCooldownUntil  time.Time
+	jarInit           sync.Once
+	jar               http.CookieJar
 }
 
-// NewEdgeTranslator constructs an EdgeTranslator with cookie jar and timeouts.
+// NewEdgeTranslator constructs an EdgeTranslator with cookie jar, pooled transport, and timeouts.
 func NewEdgeTranslator() *EdgeTranslator {
 	jar, _ := cookiejar.New(nil)
 	return &EdgeTranslator{
@@ -69,14 +90,31 @@ func NewEdgeTranslator() *EdgeTranslator {
 		EdgeAuthURL:      defaultEdgeAuthURL,
 		EdgeTranslateURL: defaultEdgeTranslateEP,
 		Client: &http.Client{
-			Timeout: 10 * time.Second,
-			Jar:     jar,
+			Timeout:   10 * time.Second,
+			Transport: SharedTransport(),
+			Jar:       jar,
 		},
-		jar: jar,
+		hostCooldown: make(map[string]time.Time),
+		jar:          jar,
 	}
 }
 
 func (e *EdgeTranslator) Name() string { return "edge_free" }
+
+// InCooldown reports whether all configured Bing/Edge endpoints are currently in failure cooldown.
+func (e *EdgeTranslator) InCooldown() bool {
+	now := time.Now()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	hasBing := len(e.BingHosts) > 0
+	hasJWT := e.EdgeAuthURL != "" && e.EdgeTranslateURL != ""
+	if !hasBing && !hasJWT {
+		return true
+	}
+	bingCool := !hasBing || now.Before(e.bingCooldownUntil)
+	jwtCool := !hasJWT || now.Before(e.jwtCooldownUntil)
+	return bingCool && jwtCool
+}
 
 // Warmup pre-fetches a Bing translator session in the background so the first
 // sentence translation does not pay the HTML handshake latency.
@@ -102,10 +140,11 @@ func (e *EdgeTranslator) httpClient() *http.Client {
 	e.jarInit.Do(func() {
 		e.jar, _ = cookiejar.New(nil)
 	})
-	return &http.Client{Timeout: 10 * time.Second, Jar: e.jar}
+	return &http.Client{Timeout: 10 * time.Second, Transport: SharedTransport(), Jar: e.jar}
 }
 
 // Translate translates text using Bing free web endpoint first, falling back to Edge JWT endpoint.
+// Endpoints in failure cooldown are deprioritized to avoid repeated timeout penalties.
 func (e *EdgeTranslator) Translate(ctx context.Context, req Request) (*RichEntry, error) {
 	text := strings.TrimSpace(req.Text)
 	if text == "" {
@@ -117,9 +156,60 @@ func (e *EdgeTranslator) Translate(ctx context.Context, req Request) (*RichEntry
 		from, to = DetectDirection(text)
 	}
 
-	var bingErr error
-	if len(e.BingHosts) > 0 {
+	hasBing := len(e.BingHosts) > 0
+	hasJWT := e.EdgeAuthURL != "" && e.EdgeTranslateURL != ""
+
+	now := time.Now()
+	e.mu.Lock()
+	bingCooling := hasBing && now.Before(e.bingCooldownUntil)
+	jwtCooling := hasJWT && now.Before(e.jwtCooldownUntil)
+	e.mu.Unlock()
+
+	tryBing := func() (*RichEntry, error) {
 		entry, err := e.translateViaBing(ctx, text, from, to)
+		if err == nil {
+			e.recordBingSuccess()
+			return entry, nil
+		}
+		if ctx.Err() == nil {
+			e.recordBingFailure()
+		}
+		return nil, err
+	}
+	tryJWT := func() (*RichEntry, error) {
+		entry, err := e.translateViaEdgeJWT(ctx, text, from, to)
+		if err == nil {
+			e.recordJWTSuccess()
+			return entry, nil
+		}
+		if ctx.Err() == nil {
+			e.recordJWTFailure()
+		}
+		return nil, err
+	}
+
+	// If Bing is cooling down but Edge JWT is healthy, try Edge JWT first.
+	if bingCooling && hasJWT && !jwtCooling {
+		entry, jwtErr := tryJWT()
+		if jwtErr == nil {
+			return entry, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if hasBing {
+			if entry, bingErr := tryBing(); bingErr == nil {
+				return entry, nil
+			} else {
+				return nil, fmt.Errorf("Edge/Bing 免费翻译失败 (Edge: %v; Bing: %w)", jwtErr, bingErr)
+			}
+		}
+		return nil, jwtErr
+	}
+
+	var bingErr error
+	if hasBing {
+		entry, err := tryBing()
 		if err == nil {
 			return entry, nil
 		}
@@ -129,8 +219,8 @@ func (e *EdgeTranslator) Translate(ctx context.Context, req Request) (*RichEntry
 		}
 	}
 
-	if e.EdgeAuthURL != "" && e.EdgeTranslateURL != "" {
-		entry, err := e.translateViaEdgeJWT(ctx, text, from, to)
+	if hasJWT {
+		entry, err := tryJWT()
 		if err == nil {
 			return entry, nil
 		}
@@ -140,6 +230,38 @@ func (e *EdgeTranslator) Translate(ctx context.Context, req Request) (*RichEntry
 		return nil, err
 	}
 	return nil, bingErr
+}
+
+func (e *EdgeTranslator) recordBingSuccess() {
+	e.mu.Lock()
+	e.bingFails = 0
+	e.bingCooldownUntil = time.Time{}
+	e.mu.Unlock()
+}
+
+func (e *EdgeTranslator) recordBingFailure() {
+	e.mu.Lock()
+	e.bingFails++
+	if e.bingFails >= endpointFailThreshold {
+		e.bingCooldownUntil = time.Now().Add(endpointCooldownDuration)
+	}
+	e.mu.Unlock()
+}
+
+func (e *EdgeTranslator) recordJWTSuccess() {
+	e.mu.Lock()
+	e.jwtFails = 0
+	e.jwtCooldownUntil = time.Time{}
+	e.mu.Unlock()
+}
+
+func (e *EdgeTranslator) recordJWTFailure() {
+	e.mu.Lock()
+	e.jwtFails++
+	if e.jwtFails >= endpointFailThreshold {
+		e.jwtCooldownUntil = time.Now().Add(endpointCooldownDuration)
+	}
+	e.mu.Unlock()
 }
 
 func (e *EdgeTranslator) translateViaBing(ctx context.Context, text, from, to string) (*RichEntry, error) {
@@ -154,7 +276,10 @@ func (e *EdgeTranslator) translateViaBing(ctx context.Context, text, from, to st
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	// Retry once with refreshed session in case token expired.
+	// Only refresh session if it wasn't just fetched moments ago (avoids double HTML scrape on hard failure).
+	if time.Since(sess.fetchedAt) < 5*time.Second {
+		return nil, err
+	}
 	sess, rerr := e.getBingSession(ctx, true)
 	if rerr != nil {
 		return nil, err
@@ -163,6 +288,9 @@ func (e *EdgeTranslator) translateViaBing(ctx context.Context, text, from, to st
 }
 
 func (e *EdgeTranslator) getBingSession(ctx context.Context, force bool) (*bingSession, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	e.mu.Lock()
 	if !force && e.bing != nil && time.Since(e.bing.fetchedAt) < 8*time.Minute {
 		e.bing.seq++
@@ -170,24 +298,111 @@ func (e *EdgeTranslator) getBingSession(ctx context.Context, force bool) (*bingS
 		e.mu.Unlock()
 		return &cp, nil
 	}
+	if !force && e.bingFlight != nil {
+		flight := e.bingFlight
+		e.mu.Unlock()
+		select {
+		case <-flight.done:
+			if flight.err != nil {
+				return nil, flight.err
+			}
+			e.mu.Lock()
+			if e.bing != nil {
+				e.bing.seq++
+				cp := *e.bing
+				e.mu.Unlock()
+				return &cp, nil
+			}
+			e.mu.Unlock()
+			cp := *flight.sess
+			return &cp, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	flight := &bingSessionFlight{done: make(chan struct{})}
+	e.bingFlight = flight
 	e.mu.Unlock()
 
-	var lastErr error
-	for _, host := range e.BingHosts {
-		host = strings.TrimRight(strings.TrimSpace(host), "/")
-		if host == "" {
-			continue
-		}
-		sess, err := e.fetchBingSession(ctx, host)
-		if err == nil {
-			e.mu.Lock()
+	go func() {
+		fetchCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		sess, err := e.fetchAnyBingSession(fetchCtx)
+		e.mu.Lock()
+		if err == nil && sess != nil {
 			e.bing = sess
-			cp := *sess
+		}
+		if e.bingFlight == flight {
+			e.bingFlight = nil
+		}
+		flight.sess = sess
+		flight.err = err
+		close(flight.done)
+		e.mu.Unlock()
+	}()
+
+	select {
+	case <-flight.done:
+		if flight.err != nil {
+			return nil, flight.err
+		}
+		e.mu.Lock()
+		if e.bing != nil {
+			e.bing.seq++
+			cp := *e.bing
 			e.mu.Unlock()
 			return &cp, nil
 		}
+		e.mu.Unlock()
+		cp := *flight.sess
+		return &cp, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (e *EdgeTranslator) fetchAnyBingSession(ctx context.Context) (*bingSession, error) {
+	now := time.Now()
+	e.mu.Lock()
+	var activeHosts, coolingHosts []string
+	for _, h := range e.BingHosts {
+		h = strings.TrimRight(strings.TrimSpace(h), "/")
+		if h == "" {
+			continue
+		}
+		if e.hostCooldown != nil && now.Before(e.hostCooldown[h]) {
+			coolingHosts = append(coolingHosts, h)
+		} else {
+			activeHosts = append(activeHosts, h)
+		}
+	}
+	e.mu.Unlock()
+
+	candidates := activeHosts
+	if len(candidates) == 0 {
+		candidates = coolingHosts
+	}
+
+	var lastErr error
+	for _, host := range candidates {
+		sess, err := e.fetchBingSession(ctx, host)
+		if err == nil {
+			e.mu.Lock()
+			if e.hostCooldown != nil {
+				delete(e.hostCooldown, host)
+			}
+			e.mu.Unlock()
+			return sess, nil
+		}
 		lastErr = err
-		if ctx.Err() != nil {
+		if ctx.Err() == nil {
+			e.mu.Lock()
+			if e.hostCooldown == nil {
+				e.hostCooldown = make(map[string]time.Time)
+			}
+			e.hostCooldown[host] = time.Now().Add(endpointCooldownDuration)
+			e.mu.Unlock()
+		} else {
 			return nil, ctx.Err()
 		}
 	}
@@ -298,14 +513,55 @@ func (e *EdgeTranslator) translateViaEdgeJWT(ctx context.Context, text, from, to
 }
 
 func (e *EdgeTranslator) getEdgeJWT(ctx context.Context, force bool) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	e.mu.Lock()
 	if !force && e.jwt != nil && time.Since(e.jwt.fetchedAt) < 8*time.Minute {
 		tok := e.jwt.token
 		e.mu.Unlock()
 		return tok, nil
 	}
+	if !force && e.jwtFlight != nil {
+		flight := e.jwtFlight
+		e.mu.Unlock()
+		select {
+		case <-flight.done:
+			return flight.token, flight.err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	flight := &edgeJWTFlight{done: make(chan struct{})}
+	e.jwtFlight = flight
 	e.mu.Unlock()
 
+	go func() {
+		fetchCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		tok, err := e.fetchEdgeJWT(fetchCtx)
+		e.mu.Lock()
+		if err == nil && tok != "" {
+			e.jwt = &edgeJWT{token: tok, fetchedAt: time.Now()}
+		}
+		if e.jwtFlight == flight {
+			e.jwtFlight = nil
+		}
+		flight.token = tok
+		flight.err = err
+		close(flight.done)
+		e.mu.Unlock()
+	}()
+
+	select {
+	case <-flight.done:
+		return flight.token, flight.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func (e *EdgeTranslator) fetchEdgeJWT(ctx context.Context) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.EdgeAuthURL, nil)
 	if err != nil {
 		return "", err
@@ -329,10 +585,6 @@ func (e *EdgeTranslator) getEdgeJWT(ctx context.Context, force bool) (string, er
 	if tok == "" {
 		return "", errors.New("Edge Token 为空")
 	}
-
-	e.mu.Lock()
-	e.jwt = &edgeJWT{token: tok, fetchedAt: time.Now()}
-	e.mu.Unlock()
 	return tok, nil
 }
 

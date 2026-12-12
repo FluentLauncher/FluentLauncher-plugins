@@ -162,6 +162,7 @@ func newTestPlugin(t *testing.T) (*englishPlugin, *fakeHost) {
 		metaMap:   make(map[string]cachedResultMeta),
 	}
 	p.SetHost(fh)
+	t.Cleanup(p.Close)
 	return p, fh
 }
 

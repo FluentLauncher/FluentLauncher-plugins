@@ -387,6 +387,11 @@ func TestV12ZhToEnLookupKeyWordsHistoryAndPrefs(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("target dropdown failed: %v", err)
 	}
+	select {
+	case <-vh.updateCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for dropdown re-translate push")
+	}
 	if p.state.Prefs().TargetLang != translate.LangKo {
 		t.Fatalf("expected persisted target lang ko, got %q", p.state.Prefs().TargetLang)
 	}

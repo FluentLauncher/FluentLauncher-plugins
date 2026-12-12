@@ -29,7 +29,7 @@ func NewAzureTranslator(key, region string) *AzureTranslator {
 		SubscriptionKey: strings.TrimSpace(key),
 		Region:          strings.TrimSpace(region),
 		BaseURL:         defaultAzureBaseURL,
-		Client:          &http.Client{Timeout: 10 * time.Second},
+		Client:          SharedHTTPClient(10 * time.Second),
 	}
 }
 
@@ -46,7 +46,7 @@ func (a *AzureTranslator) client() *http.Client {
 	if a.Client != nil {
 		return a.Client
 	}
-	return &http.Client{Timeout: 10 * time.Second}
+	return SharedHTTPClient(10 * time.Second)
 }
 
 func (a *AzureTranslator) setHeaders(req *http.Request) {

@@ -47,12 +47,16 @@ type userStateFile struct {
 }
 
 type userStateStore struct {
-	mu      sync.RWMutex
-	dataDir string
-	prefs   UserPrefs
-	study   StudyStats
-	history map[string]HistoryRecord
-	nowFn   func() time.Time
+	mu        sync.RWMutex
+	dataDir   string
+	prefs     UserPrefs
+	study     StudyStats
+	history   map[string]HistoryRecord
+	nowFn     func() time.Time
+	saveDelay time.Duration
+	saveTimer *time.Timer
+	saveDirty bool
+	saveMu    sync.Mutex
 }
 
 func newUserStateStore(dataDir string) *userStateStore {
@@ -97,11 +101,54 @@ func (s *userStateStore) Prefs() UserPrefs {
 	return p
 }
 
+// SetAsyncSave configures debounced asynchronous disk persistence for state.json.
+// A zero or negative delay writes synchronously on every mutation.
+func (s *userStateStore) SetAsyncSave(delay time.Duration) {
+	s.mu.Lock()
+	s.saveDelay = delay
+	s.mu.Unlock()
+}
+
+// Flush immediately persists any pending debounced state changes to disk.
+func (s *userStateStore) Flush() error {
+	s.mu.Lock()
+	if s.saveTimer != nil {
+		s.saveTimer.Stop()
+		s.saveTimer = nil
+	}
+	if !s.saveDirty {
+		s.mu.Unlock()
+		return nil
+	}
+	snap, dir := s.snapshotLocked()
+	s.saveDirty = false
+	s.mu.Unlock()
+	return s.writeSnapshot(dir, snap)
+}
+
+func (s *userStateStore) scheduleSaveLocked() error {
+	if s.dataDir == "" {
+		return nil
+	}
+	if s.saveDelay <= 0 {
+		return s.saveLocked()
+	}
+	s.saveDirty = true
+	if s.saveTimer != nil {
+		s.saveTimer.Reset(s.saveDelay)
+		return nil
+	}
+	s.saveTimer = time.AfterFunc(s.saveDelay, func() {
+		_ = s.Flush()
+	})
+	return nil
+}
+
 func (s *userStateStore) UpdatePrefs(fn func(*UserPrefs)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	fn(&s.prefs)
-	_ = s.saveLocked()
+	_ = s.scheduleSaveLocked()
 }
 
 // RecordStudyReview increments today's review count and maintains the daily streak.
@@ -125,7 +172,7 @@ func (s *userStateStore) RecordStudyReview() StudyStats {
 		s.study.StreakDays = 1
 		s.study.LastReviewDate = today
 	}
-	_ = s.saveLocked()
+	_ = s.scheduleSaveLocked()
 	return s.study
 }
 
@@ -177,7 +224,7 @@ func (s *userStateStore) RecordLookup(kind, query, summary string) int {
 	}
 	s.history[key] = rec
 	s.pruneLocked()
-	_ = s.saveLocked()
+	_ = s.scheduleSaveLocked()
 	return rec.Count
 }
 
@@ -258,31 +305,36 @@ func (s *userStateStore) loadLocked() error {
 	return nil
 }
 
-func (s *userStateStore) saveLocked() error {
-	if s.dataDir == "" {
-		return nil
-	}
-	if err := os.MkdirAll(s.dataDir, 0755); err != nil {
-		return err
-	}
+func (s *userStateStore) snapshotLocked() (userStateFile, string) {
 	all := make([]HistoryRecord, 0, len(s.history))
 	for _, r := range s.history {
 		all = append(all, r)
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].LastAt.After(all[j].LastAt) })
-
-	payload, err := json.MarshalIndent(userStateFile{
+	return userStateFile{
 		Version: 1,
 		Prefs:   s.prefs,
 		Study:   s.study,
 		History: all,
-	}, "", "  ")
+	}, s.dataDir
+}
+
+func (s *userStateStore) writeSnapshot(dir string, sf userStateFile) error {
+	if dir == "" {
+		return nil
+	}
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	payload, err := json.MarshalIndent(sf, "", "  ")
 	if err != nil {
 		return err
 	}
 	payload = append(payload, '\n')
 
-	tmp, err := os.CreateTemp(s.dataDir, "state-*.tmp")
+	tmp, err := os.CreateTemp(dir, "state-*.tmp")
 	if err != nil {
 		return err
 	}
@@ -296,9 +348,17 @@ func (s *userStateStore) saveLocked() error {
 		_ = os.Remove(tmpPath)
 		return err
 	}
-	if err := os.Rename(tmpPath, s.filePath()); err != nil {
+	if err := os.Rename(tmpPath, filepath.Join(dir, "state.json")); err != nil {
 		_ = os.Remove(tmpPath)
 		return err
 	}
 	return nil
+}
+
+func (s *userStateStore) saveLocked() error {
+	if s.dataDir == "" {
+		return nil
+	}
+	snap, dir := s.snapshotLocked()
+	return s.writeSnapshot(dir, snap)
 }

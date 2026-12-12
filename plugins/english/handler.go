@@ -78,6 +78,10 @@ func newEnglishPlugin() *englishPlugin {
 	dataDir := fallbackDataDir()
 	cacheDir := fallbackCacheDir()
 	edgeTr := translate.NewEdgeTranslator()
+	cache := translate.NewCache(cacheDir)
+	cache.SetAsyncWrite(true)
+	state := newUserStateStore(dataDir)
+	state.SetAsyncSave(1500 * time.Millisecond)
 	p := &englishPlugin{
 		cfg:       defaultConfig(),
 		dataDir:   dataDir,
@@ -88,9 +92,9 @@ func newEnglishPlugin() *englishPlugin {
 		freeDict:  dict.NewFreeDictClient(),
 		edgeTr:    edgeTr,
 		googleTr:  translate.NewGoogleTranslator(),
-		cache:     translate.NewCache(cacheDir),
+		cache:     cache,
 		store:     vocab.NewStore(dataDir),
-		state:     newUserStateStore(dataDir),
+		state:     state,
 		player:    audio.NewPlayer(cacheDir),
 		metaMap:   make(map[string]cachedResultMeta),
 	}
@@ -100,6 +104,26 @@ func newEnglishPlugin() *englishPlugin {
 		edgeTr.Warmup(ctx)
 	}()
 	return p
+}
+
+// Close cancels background view tasks and flushes pending async cache and user state writes.
+func (p *englishPlugin) Close() {
+	p.viewsMu.Lock()
+	for _, s := range p.views {
+		s.mu.Lock()
+		s.closed = true
+		s.cancelPendingLocked()
+		s.mu.Unlock()
+	}
+	clear(p.views)
+	p.viewsMu.Unlock()
+
+	if p.state != nil {
+		_ = p.state.Flush()
+	}
+	if p.cache != nil {
+		p.cache.Close()
+	}
 }
 
 // SetHost implements pluginsdk.HostAware.

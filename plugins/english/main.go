@@ -10,7 +10,9 @@ import (
 func main() {
 	// Logs must go to stderr only so stdout stays strictly reserved for JSON-RPC frames.
 	log.SetOutput(os.Stderr)
-	if err := pluginsdk.ServeFromManifest(newEnglishPlugin()); err != nil {
+	p := newEnglishPlugin()
+	defer p.Close()
+	if err := pluginsdk.ServeFromManifest(p); err != nil {
 		log.Fatal(err)
 	}
 }

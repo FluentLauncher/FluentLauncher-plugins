@@ -689,7 +689,9 @@ func (p *englishPlugin) commitConfigUpdates(ctx context.Context, cfg Config, upd
 		p.player.Configure(cfg.TTSConfig())
 	}
 	if host != nil && host.Supports("settings.set", 1) {
-		_ = host.Call(ctx, "settings.set", map[string]any{"values": updates}, nil)
+		for k, v := range updates {
+			_ = host.Call(ctx, "settings.set", map[string]any{"key": k, "value": v}, nil)
+		}
 	}
 	return cfg
 }

@@ -31,7 +31,7 @@ func NewBaiduTranslator(appID, secret string) *BaiduTranslator {
 		AppID:    strings.TrimSpace(appID),
 		Secret:   strings.TrimSpace(secret),
 		Endpoint: defaultBaiduEndpoint,
-		Client:   &http.Client{Timeout: 8 * time.Second},
+		Client:   SharedHTTPClient(8 * time.Second),
 	}
 }
 
@@ -71,7 +71,7 @@ func (b *BaiduTranslator) Translate(ctx context.Context, req Request) (*RichEntr
 	}
 	client := b.Client
 	if client == nil {
-		client = &http.Client{Timeout: 8 * time.Second}
+		client = SharedHTTPClient(8 * time.Second)
 	}
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))

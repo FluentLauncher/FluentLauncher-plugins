@@ -67,6 +67,8 @@ type viewSessionState struct {
 	aiPolishResult    *ai.PolishResult
 	aiPolishErr       string
 	aiPolishCancel    context.CancelFunc
+	kwPassage         string
+	kwEntries         []dict.WordEntry
 
 	// Review tab state (flashcard + spelling mode)
 	reviewIndex     int
@@ -204,7 +206,7 @@ func (p *englishPlugin) OpenView(ctx context.Context, req pluginsdk.ViewOpenRequ
 	}
 	s.mu.Unlock()
 
-	return p.renderAndKickAsync(ctx, s, cfg), nil
+	return p.renderAndKickAsync(ctx, s, cfg, true, true), nil
 }
 
 // HandleViewEvent implements pluginsdk.ViewHandler.
@@ -233,7 +235,7 @@ func (p *englishPlugin) HandleViewEvent(ctx context.Context, ev pluginsdk.ViewEv
 			s.spellLastInput = ""
 		}
 		s.mu.Unlock()
-		vm := p.renderAndKickAsync(ctx, s, cfg)
+		vm := p.renderAndKickAsync(ctx, s, cfg, true, false)
 		return pluginsdk.ViewEventResult{View: &vm}, nil
 
 	case pluginsdk.ViewEventSearch:
@@ -259,7 +261,7 @@ func (p *englishPlugin) HandleViewEvent(ctx context.Context, ev pluginsdk.ViewEv
 			s.dictLoading = false
 		}
 		s.mu.Unlock()
-		vm := p.renderAndKickAsync(ctx, s, cfg)
+		vm := p.renderAndKickAsync(ctx, s, cfg, false, false)
 		return pluginsdk.ViewEventResult{View: &vm}, nil
 
 	case pluginsdk.ViewEventSelect:
@@ -278,7 +280,7 @@ func (p *englishPlugin) HandleViewEvent(ctx context.Context, ev pluginsdk.ViewEv
 			s.dictLoading = false
 		}
 		s.mu.Unlock()
-		vm := p.renderAndKickAsync(ctx, s, cfg)
+		vm := p.renderAndKickAsync(ctx, s, cfg, false, true)
 		return pluginsdk.ViewEventResult{View: &vm}, nil
 
 	case pluginsdk.ViewEventInput:
@@ -292,10 +294,11 @@ func (p *englishPlugin) HandleViewEvent(ctx context.Context, ev pluginsdk.ViewEv
 		s.aiPolishErr = ""
 		s.statusMsg = ""
 		s.mu.Unlock()
-		vm := p.renderAndKickAsync(ctx, s, cfg)
+		vm := p.renderAndKickAsync(ctx, s, cfg, false, false)
 		return pluginsdk.ViewEventResult{View: &vm}, nil
 
 	case pluginsdk.ViewEventDropdown:
+		var prefUpdate func(*UserPrefs)
 		s.mu.Lock()
 		s.statusMsg = ""
 		switch ev.TargetID {
@@ -306,7 +309,7 @@ func (p *englishPlugin) HandleViewEvent(ctx context.Context, ev pluginsdk.ViewEv
 			s.transCompareRes = nil
 			s.transErr = ""
 			s.aiPolishResult = nil
-			p.savePref(func(pr *UserPrefs) { pr.SourceLang = code })
+			prefUpdate = func(pr *UserPrefs) { pr.SourceLang = code }
 		case "target":
 			code := translate.LangCodeFromLabel(ev.Value, true)
 			s.transTarget = code
@@ -314,16 +317,20 @@ func (p *englishPlugin) HandleViewEvent(ctx context.Context, ev pluginsdk.ViewEv
 			s.transCompareRes = nil
 			s.transErr = ""
 			s.aiPolishResult = nil
-			p.savePref(func(pr *UserPrefs) { pr.TargetLang = code })
+			prefUpdate = func(pr *UserPrefs) { pr.TargetLang = code }
 		case "provider":
-			s.transProvider = ev.Value
+			val := ev.Value
+			s.transProvider = val
 			s.transResult = nil
 			s.transCompareRes = nil
 			s.transErr = ""
-			p.savePref(func(pr *UserPrefs) { pr.TranslateProvider = ev.Value })
+			prefUpdate = func(pr *UserPrefs) { pr.TranslateProvider = val }
 		}
 		s.mu.Unlock()
-		vm := p.renderAndKickAsync(ctx, s, cfg)
+		if prefUpdate != nil {
+			p.savePref(prefUpdate)
+		}
+		vm := p.renderAndKickAsync(ctx, s, cfg, true, false)
 		return pluginsdk.ViewEventResult{View: &vm}, nil
 
 	case pluginsdk.ViewEventAction:
@@ -373,7 +380,7 @@ func (p *englishPlugin) handleViewAction(ctx context.Context, s *viewSessionStat
 				s.transErr = ""
 				s.aiPolishResult = nil
 				s.mu.Unlock()
-				p.startAsyncTranslate(s, cfg, true)
+				p.startAsyncTranslate(s, cfg, true, false)
 			}
 		}
 		return
@@ -434,7 +441,7 @@ func (p *englishPlugin) handleViewAction(ctx context.Context, s *viewSessionStat
 		if word == "" {
 			return
 		}
-		p.startAsyncDictEnrich(s, cfg, word, true)
+		p.startAsyncDictEnrich(s, cfg, word, true, true)
 
 	case "dict:ai-analyze":
 		word := p.currentViewWord(s)
@@ -506,10 +513,10 @@ func (p *englishPlugin) handleViewAction(ctx context.Context, s *viewSessionStat
 			s.aiPolishResult = nil
 		}
 		s.mu.Unlock()
-		p.startAsyncTranslate(s, cfg, true)
+		p.startAsyncTranslate(s, cfg, true, false)
 
 	case "trans:run":
-		p.startAsyncTranslate(s, cfg, true)
+		p.startAsyncTranslate(s, cfg, true, true)
 
 	case "trans:toggle-compare":
 		s.mu.Lock()
@@ -521,7 +528,7 @@ func (p *englishPlugin) handleViewAction(ctx context.Context, s *viewSessionStat
 		}
 		s.mu.Unlock()
 		if hasInput {
-			p.startAsyncTranslate(s, cfg, true)
+			p.startAsyncTranslate(s, cfg, true, false)
 		}
 
 	case "trans:ai-polish":
@@ -552,7 +559,7 @@ func (p *englishPlugin) handleViewAction(ctx context.Context, s *viewSessionStat
 			pr.SourceLang = newSrc
 			pr.TargetLang = newDst
 		})
-		p.startAsyncTranslate(s, cfg, true)
+		p.startAsyncTranslate(s, cfg, true, false)
 
 	case "trans:play", "trans:play-dst":
 		p.playTranslateResult(s, false)
@@ -681,7 +688,7 @@ func (p *englishPlugin) handleViewAction(ctx context.Context, s *viewSessionStat
 		s.transErr = ""
 		s.mu.Unlock()
 		p.savePref(func(pr *UserPrefs) { pr.TranslateProvider = "auto" })
-		p.startAsyncTranslate(s, cfg, true)
+		p.startAsyncTranslate(s, cfg, true, true)
 
 	case "review:toggle-mode":
 		s.mu.Lock()
@@ -828,9 +835,7 @@ func (p *englishPlugin) playTranslateResult(s *viewSessionState, useCompare bool
 	}
 }
 
-func (p *englishPlugin) renderAndKickAsync(ctx context.Context, s *viewSessionState, cfg Config) pluginsdk.ViewModel {
-	vm := p.renderViewModel(ctx, s, cfg)
-
+func (p *englishPlugin) renderAndKickAsync(ctx context.Context, s *viewSessionState, cfg Config, immediate, recordHistory bool) pluginsdk.ViewModel {
 	s.mu.Lock()
 	tab := s.tab
 	query := strings.TrimSpace(s.dictQuery)
@@ -842,27 +847,51 @@ func (p *englishPlugin) renderAndKickAsync(ctx context.Context, s *viewSessionSt
 	s.mu.Unlock()
 
 	switch tab {
+	case viewTabTranslate:
+		if transIn != "" && !hasTrans {
+			p.startAsyncTranslate(s, cfg, immediate, false)
+		}
+		return p.renderViewModel(ctx, s, cfg)
+
 	case viewTabDict:
-		if translate.ContainsChinese(query) && query != zhQuery && !zhLoading {
-			p.startAsyncZhToEnLookup(s, cfg, query)
-			vm = p.renderViewModel(ctx, s, cfg)
-		} else if selected != "" && translate.IsSingleWord(selected) {
-			p.recordWordHistoryIfNew(s, selected)
-			if cfg.EnableFreeDict {
+		if translate.ContainsChinese(query) {
+			if query != zhQuery && !zhLoading {
+				p.startAsyncZhToEnLookup(s, cfg, query, immediate)
+			}
+			return p.renderViewModel(ctx, s, cfg)
+		}
+		if selected != "" && translate.IsSingleWord(selected) {
+			if recordHistory {
+				p.recordWordHistoryIfNew(s, selected)
+			}
+			if cfg.EnableFreeDict && !p.cache.IsNegative("freedict", selected) {
 				var fd dict.FreeDictEntry
 				if !p.cache.Get("freedict", selected, &fd) {
-					p.startAsyncDictEnrich(s, cfg, selected, false)
-					vm = p.renderViewModel(ctx, s, cfg)
+					p.startAsyncDictEnrich(s, cfg, selected, false, immediate)
+				}
+			}
+			return p.renderViewModel(ctx, s, cfg)
+		}
+		// selected was empty (e.g. dict search); render once to resolve the top item,
+		// then kick debounced enrichment without rendering a second time.
+		vm := p.renderViewModel(ctx, s, cfg)
+		s.mu.Lock()
+		resolved := s.selectedWord
+		s.mu.Unlock()
+		if resolved != "" && translate.IsSingleWord(resolved) {
+			if recordHistory {
+				p.recordWordHistoryIfNew(s, resolved)
+			}
+			if cfg.EnableFreeDict && !p.cache.IsNegative("freedict", resolved) {
+				var fd dict.FreeDictEntry
+				if !p.cache.Get("freedict", resolved, &fd) {
+					p.startAsyncDictEnrich(s, cfg, resolved, false, immediate)
 				}
 			}
 		}
-	case viewTabTranslate:
-		if transIn != "" && !hasTrans {
-			p.startAsyncTranslate(s, cfg, false)
-			vm = p.renderViewModel(ctx, s, cfg)
-		}
+		return vm
 	}
-	return vm
+	return p.renderViewModel(ctx, s, cfg)
 }
 
 func (p *englishPlugin) renderViewModel(ctx context.Context, s *viewSessionState, cfg Config) pluginsdk.ViewModel {
@@ -1518,7 +1547,7 @@ func (p *englishPlugin) renderTranslateView(s *viewSessionState, cfg Config, tab
 			engPassage = res.Translation
 		}
 		if engPassage != "" {
-			if kws := p.currentLocalDict().ExtractKeyWords(engPassage, 8); len(kws) > 0 {
+			if kws := p.cachedExtractKeyWords(s, engPassage, 8); len(kws) > 0 {
 				kwBtns := make([]pluginsdk.ViewButton, 0, len(kws))
 				for _, kw := range kws {
 					saved := p.store.Contains(kw.Lower)
@@ -2087,7 +2116,7 @@ func (p *englishPlugin) startAsyncAIPolish(s *viewSessionState, cfg Config) {
 	}()
 }
 
-func (p *englishPlugin) startAsyncZhToEnLookup(s *viewSessionState, cfg Config, zhText string) {
+func (p *englishPlugin) startAsyncZhToEnLookup(s *viewSessionState, cfg Config, zhText string, immediate bool) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -2109,8 +2138,10 @@ func (p *englishPlugin) startAsyncZhToEnLookup(s *viewSessionState, cfg Config, 
 
 	go func() {
 		defer cancel()
-		if err := debounceWait(ctx, p.debounce); err != nil {
-			return
+		if !immediate {
+			if err := debounceWait(ctx, p.debounce); err != nil {
+				return
+			}
 		}
 
 		effCfg := cfg
@@ -2209,12 +2240,15 @@ func extractEnglishCandidates(entry *translate.RichEntry) []zhCandidate {
 	return out
 }
 
-func (p *englishPlugin) startAsyncDictEnrich(s *viewSessionState, cfg Config, word string, force bool) {
+func (p *englishPlugin) startAsyncDictEnrich(s *viewSessionState, cfg Config, word string, force, immediate bool) {
 	lower := strings.ToLower(strings.TrimSpace(word))
 	if lower == "" || !translate.IsSingleWord(lower) {
 		return
 	}
 	if !force && !cfg.EnableFreeDict {
+		return
+	}
+	if !force && p.cache.IsNegative("freedict", lower) {
 		return
 	}
 
@@ -2233,9 +2267,20 @@ func (p *englishPlugin) startAsyncDictEnrich(s *viewSessionState, cfg Config, wo
 
 	go func() {
 		defer cancel()
+		if !force && !immediate {
+			delay := p.debounce
+			if delay <= 0 {
+				delay = defaultDebounceDelay
+			}
+			if err := debounceWait(ctx, delay); err != nil {
+				return
+			}
+		}
 		if cfg.EnableFreeDict {
 			if fd, err := p.freeDict.Lookup(ctx, lower); err == nil && fd != nil {
 				p.cache.Set("freedict", lower, fd)
+			} else if err != nil && ctx.Err() == nil {
+				p.cache.SetNegative("freedict", lower, 30*time.Minute)
 			}
 		}
 		if cfg.TranslateProvider == "azure" && cfg.APIKeySecret != "" && ctx.Err() == nil {
@@ -2263,7 +2308,27 @@ func (p *englishPlugin) startAsyncDictEnrich(s *viewSessionState, cfg Config, wo
 	}()
 }
 
-func (p *englishPlugin) startAsyncTranslate(s *viewSessionState, cfg Config, immediate bool) {
+func (p *englishPlugin) cachedExtractKeyWords(s *viewSessionState, passage string, limit int) []dict.WordEntry {
+	s.mu.Lock()
+	if s.kwPassage == passage && s.kwEntries != nil {
+		out := s.kwEntries
+		s.mu.Unlock()
+		return out
+	}
+	s.mu.Unlock()
+
+	kws := p.currentLocalDict().ExtractKeyWords(passage, limit)
+	if kws == nil {
+		kws = []dict.WordEntry{}
+	}
+	s.mu.Lock()
+	s.kwPassage = passage
+	s.kwEntries = kws
+	s.mu.Unlock()
+	return kws
+}
+
+func (p *englishPlugin) startAsyncTranslate(s *viewSessionState, cfg Config, immediate, forceRefresh bool) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -2290,15 +2355,19 @@ func (p *englishPlugin) startAsyncTranslate(s *viewSessionState, cfg Config, imm
 		s.mu.Unlock()
 		return
 	}
+	s.mu.Unlock()
 
 	from, to := translate.ResolveLangPair(text, srcCode, dstCode)
 	cacheKey := fmt.Sprintf("%s|%s|%s|%s", provider, from, to, text)
 	var cached translate.RichEntry
-	if !immediate && !compare && p.cache.Get("tr", cacheKey, &cached) && cached.Translation != "" {
+	if !forceRefresh && !compare && p.cache.Get("tr", cacheKey, &cached) && cached.Translation != "" {
 		cp := cached
-		s.transLoading = false
-		s.transResult = &cp
-		s.transErr = ""
+		s.mu.Lock()
+		if !s.closed && strings.TrimSpace(s.transInput) == text {
+			s.transLoading = false
+			s.transResult = &cp
+			s.transErr = ""
+		}
 		s.mu.Unlock()
 		if p.state != nil {
 			p.state.RecordLookup("translate", text, singleLine(cp.Translation, 48))
@@ -2310,10 +2379,13 @@ func (p *englishPlugin) startAsyncTranslate(s *viewSessionState, cfg Config, imm
 	effCfg.TranslateProvider = provider
 	tr, buildErr := p.buildTranslator(effCfg)
 	if buildErr != nil {
-		s.transLoading = false
-		s.transResult = nil
-		s.transCompareRes = nil
-		s.transErr = buildErr.Error()
+		s.mu.Lock()
+		if !s.closed && strings.TrimSpace(s.transInput) == text {
+			s.transLoading = false
+			s.transResult = nil
+			s.transCompareRes = nil
+			s.transErr = buildErr.Error()
+		}
 		s.mu.Unlock()
 		return
 	}
@@ -2328,6 +2400,15 @@ func (p *englishPlugin) startAsyncTranslate(s *viewSessionState, cfg Config, imm
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	s.mu.Lock()
+	if s.closed || strings.TrimSpace(s.transInput) != text {
+		s.mu.Unlock()
+		cancel()
+		return
+	}
+	if s.transCancel != nil {
+		s.transCancel()
+	}
 	s.transCancel = cancel
 	s.transLoading = true
 	s.transResult = nil
@@ -2360,7 +2441,7 @@ func (p *englishPlugin) startAsyncTranslate(s *viewSessionState, cfg Config, imm
 		go func() {
 			defer wg.Done()
 			var c translate.RichEntry
-			if !immediate && p.cache.Get("tr", cacheKey, &c) && c.Translation != "" {
+			if !forceRefresh && p.cache.Get("tr", cacheKey, &c) && c.Translation != "" {
 				entry = &c
 				return
 			}
@@ -2373,7 +2454,7 @@ func (p *englishPlugin) startAsyncTranslate(s *viewSessionState, cfg Config, imm
 				defer wg.Done()
 				cmpKey := fmt.Sprintf("%s|%s|%s|%s", cmpProvider, from, to, text)
 				var c translate.RichEntry
-				if !immediate && p.cache.Get("tr", cmpKey, &c) && c.Translation != "" {
+				if !forceRefresh && p.cache.Get("tr", cmpKey, &c) && c.Translation != "" {
 					cmpEntry = &c
 					return
 				}

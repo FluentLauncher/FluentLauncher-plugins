@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  pull_request:
+    branches: ['main']
+  push:
+    branches: ['main']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: windows-latest
+    env:
+      CGO_ENABLED: '0'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Validate root module (plugins & tools)
+        run: |
+          go build ./...
+          if ($LASTEXITCODE -ne 0) { throw 'Root build failed' }
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { throw 'Root vet failed' }
+          go test ./...
+          if ($LASTEXITCODE -ne 0) { throw 'Root tests failed' }
+      - name: Validate SDK module
+        run: |
+          Push-Location sdk
+          try {
+            go build ./...
+            if ($LASTEXITCODE -ne 0) { throw 'SDK build failed' }
+            go vet ./...
+            if ($LASTEXITCODE -ne 0) { throw 'SDK vet failed' }
+            go test ./...
+            if ($LASTEXITCODE -ne 0) { throw 'SDK tests failed' }
+          } finally {
+            Pop-Location
+          }
+      - name: Validate Go plugin starter template against local SDK
+        run: |
+          $tmp = Join-Path $env:RUNNER_TEMP 'template-ci'
+          Copy-Item -Recurse -Force templates/go-plugin $tmp
+          $sdkPath = (Resolve-Path sdk).Path
+          Push-Location $tmp
+          try {
+            go mod edit -replace="github.com/FluentLauncher/FluentLauncher-plugins/sdk=$sdkPath"
+            go test ./...
+            if ($LASTEXITCODE -ne 0) { throw 'Template tests failed' }
+          } finally {
+            Pop-Location
+            Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+          }

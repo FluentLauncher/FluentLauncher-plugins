@@ -16,6 +16,7 @@ const (
 
 // item 是一条剪贴板历史：文本与复制时间，同时缓存预处理好的检索与展示字段。
 type item struct {
+	ID        uint64
 	Text      string
 	At        time.Time
 	lower     string
@@ -26,8 +27,9 @@ type item struct {
 
 // store 是按时间排序的历史，队首最新。所有方法并发安全。
 type store struct {
-	mu    sync.Mutex
-	items []item
+	mu     sync.Mutex
+	nextID uint64
+	items  []item
 }
 
 func newStore() *store { return &store{} }
@@ -53,7 +55,9 @@ func (s *store) Add(text string) {
 			return
 		}
 	}
+	s.nextID++
 	entry := item{
+		ID:        s.nextID,
 		Text:      text,
 		At:        now,
 		lower:     strings.ToLower(text),
@@ -66,6 +70,18 @@ func (s *store) Add(text string) {
 	}
 	copy(s.items[1:], s.items[:len(s.items)-1])
 	s.items[0] = entry
+}
+
+// ByID returns the full stored text for an item ID.
+func (s *store) ByID(id uint64) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, it := range s.items {
+		if it.ID == id {
+			return it.Text, true
+		}
+	}
+	return "", false
 }
 
 // Snapshot 返回最新在前的历史副本；filter 非空时只保留大小写不敏感包含它的条目。

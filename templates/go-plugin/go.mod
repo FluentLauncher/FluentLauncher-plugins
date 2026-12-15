@@ -1,5 +1,8 @@
 module example.com/launcher-plugin
 
-go 1.27.3
+go 1.24
 
-require github.com/FluentLauncher/FluentLauncher-plugins/sdk v0.1.0
+require github.com/FluentLauncher/FluentLauncher-plugins/sdk v0.2.0
+
+// When developing locally against a checkout of FluentLauncher-plugins, uncomment:
+// replace github.com/FluentLauncher/FluentLauncher-plugins/sdk => ../../sdk

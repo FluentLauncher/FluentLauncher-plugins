@@ -97,31 +97,6 @@ func (h *monitorHandler) SetHost(host pluginsdk.Host) {
 	h.collector.SetDataDir(hostCfg.DataDir)
 	h.desktop.SetDataDir(hostCfg.DataDir)
 	go h.reloadSettings()
-	go h.maybeAutoInstallPawnIO(hostCfg.DataDir)
-}
-
-func (h *monitorHandler) maybeAutoInstallPawnIO(dataDir string) {
-	if dataDir == "" {
-		return
-	}
-	st := loadPlacementState(dataDir)
-	if st.DriverPrompted {
-		return
-	}
-	if isSensorServiceRunning() || isPawnIOInstalled() {
-		st.DriverPrompted = true
-		savePlacementState(dataDir, st)
-		return
-	}
-	// Record immediately so declining UAC never nags on future launches.
-	st.DriverPrompted = true
-	savePlacementState(dataDir, st)
-
-	// Give the UI a brief moment to settle after plugin startup before popping UAC.
-	time.Sleep(1500 * time.Millisecond)
-	str := getStrings(h.getLang())
-	h.notifyHost("info", str.DriverAutoTitle, str.DriverAutoMsg, "monitor-driver")
-	h.startInstallPawnIO()
 }
 
 func (h *monitorHandler) SettingsChanged(ctx context.Context) error {

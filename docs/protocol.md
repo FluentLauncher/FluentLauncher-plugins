@@ -23,6 +23,7 @@
 | `copyText` | 启动器复制 value，无需插件 execute |
 | `openUrl` | 启动器打开 HTTP/HTTPS URL |
 | `openPath` | 启动器打开绝对路径 |
+| `openView` | 启动器打开声明式视图（`value` 为 `viewId` 或 JSON 编码的 `OpenViewAction`） |
 | `invoke` | 启动器发 execute，插件按 resultId / actionId 处理 |
 
 查询可能并发，必须响应 context 取消。不要依赖每个查询都会执行动作；全局查询与关键词查询都可能调用同一实例。插件闲置、禁用、卸载或宿主退出时会被结束，持久数据请显式存储，剪贴板示例只用内存。
@@ -115,8 +116,57 @@ Manifest 可选 icon（包内 PNG）、author、homepage、usage、settings、`s
 ### 插件设置页三层模式（L1 / L2 / L3）
 
 - **L1 静态声明（`settings`）**：支持 `text` / `bool` / `choice` / `number` 与可选 `group` 分组（上限 60 项），宿主自动生成分组双列卡片并保存到 `plugin-data/<id>/config.json`，适合简单插件。
-- **L2 插件自主动态布局（`settingsView`）**：声明 `"settingsView": "settings"` 并实现 `pluginsdk.ViewHandler`。插件可按宿主 `Locale` 自由组合 `Tabs`、`grid`（1~3 列）、`collapsible` 折叠区和原生 `control`（`switch` / `slider` / `chips` / `select` / `color` / `number` / `text`），通过 `ViewEventChange` 实现实时联动、条件显隐与所见即所得，宿主将其原生内嵌到插件详情页并支持一键弹出独立窗口。完整规范与迁移指南见启动器仓库 `docs/plugin-settings-views.md` 与示范实现 `plugins/monitor/settings_view.go`。
+- **L2 插件自主动态布局（`settingsView`）**：声明 `"settingsView": "settings"` 并实现 `pluginsdk.ViewHandler`。插件可按宿主 `Locale` 自由组合 `Tabs`、`grid`（1~3 列）、`collapsible` 折叠区和原生 `control`（`switch` / `slider` / `chips` / `select` / `color` / `number` / `text` / `secret`），通过 `ViewEventChange` 实现实时联动、条件显隐与所见即所得，宿主将其原生内嵌到插件详情页并支持一键弹出独立窗口。完整规范与迁移指南见启动器仓库 `docs/plugin-settings-views.md` 与示范实现 `plugins/monitor/settings_view.go`。
 - **L3 自定义独立窗口（`settingsCommand`）**：声明 `"settingsCommand": "<commandId>"`（须为已声明的 `invoke` 命令），宿主提供打开按钮交由插件自绘窗口。
+
+## 声明式视图（`views.v1`）
+
+插件实现可选接口 `pluginsdk.ViewHandler` 时，初始化自动声明 `views.v1` 能力。宿主支持在搜索面板内嵌渲染、设置详情页内嵌渲染（`settingsView`）或弹出为可置顶独立窗口。
+
+### 宿主 → 插件方法
+
+| 方法 | 参数 | 响应 |
+| --- | --- | --- |
+| `openView` | `{"sessionId":"...","viewId":"...","params":{...}}` | `ViewModel` |
+| `viewEvent` | `{"sessionId":"...","viewId":"...","type":"tab\|search\|select\|input\|dropdown\|action\|change","targetId":"...","value":"..."}` | `{"view": ViewModel?, "close": bool?}` |
+| `closeView` | `{"sessionId":"..."}` | `{}` |
+
+### 插件 → 宿主视图服务
+
+插件声明 `view.open` / `view.update` / `view.close` 后，可通过 `pluginsdk.OpenHostView`、`UpdateHostView`、`CloseHostView` 主动打开、流式更新或关闭视图会话。
+
+### 布局、控件与内置图标
+
+- **布局（`ViewModel.Layout`）**：`list-detail`、`split-io`、`card`
+- **内容块（`ViewBlock.Kind`）**：`heading`、`badges`、`buttons`、`section`、`callout`、`divider`、`loading`、`grid`、`collapsible`、`control`
+- **表单控件（`ViewControl.Kind`）**：`switch`、`slider`、`select`、`number`、`text`、`secret`（密码脱敏）、`chips`、`color`
+- **按钮内置图标（`ViewButton.Icon`）**：`back`、`window`、`pin`、`volume`、`star`、`star-filled`、`copy`、`refresh`、`external`、`download`、`swap`、`check`、`trash`、`book`（SDK 提供 `pluginsdk.Icon*` 常量）
+
+## 前台选区、加密密钥与动态语言切换
+
+- **前台选区（`context.selection`）**：在显式命令或动作期间调用 `pluginsdk.ReadSelectionText(ctx, host)` 获取前台应用的选中文本（仅 UIA 优先，受限回退剪贴板并恢复原内容）。
+- **用户级加密密钥（`secrets.get` / `secrets.set` / `secrets.delete`）**：在 `hostServices` 声明后，通过 `pluginsdk.GetSecret` / `SetSecret` / `DeleteSecret` 将 API Key 等敏感凭据使用 Windows DPAPI 加密存于 `plugin-data/<id>/secrets.bin`，不再明文写入 `config.json`。配合 `pluginsdk.SecretControl` 实现界面脱敏输入。
+- **批量原子配置写与静默模式**：`pluginsdk.SetSettings(ctx, host, values, true)` 在宿主侧一次校验并原子替换 `config.json`；传 `silent: true` 时宿主不向当前插件回推 `settingsChanged`，避免自触发重入。
+- **动态语言变更（`LocaleHandler`）**：实现 `pluginsdk.LocaleHandler` 自动声明 `locale` 能力；用户切换启动器界面语言时，宿主向已运行插件发送 `localeChanged`（`{"locale":"zh-Hans"}`），无需重启进程。
+
+## 开发者 CLI（`tools/fl-plugin`）
+
+仓库提供零依赖的插件开发工具 `tools/fl-plugin`，可用于任意第三方插件：
+
+```powershell
+# 1. 生成脚手架
+go run ./tools/fl-plugin init -id vendor.demo -name "My Demo" -keyword demo ./my-demo
+
+# 2. 校验 manifest 与结构
+go run ./tools/fl-plugin check ./my-demo
+
+# 3. 本地模拟宿主交互调试（支持 query / cmd / open / locale / ping）
+go run ./tools/fl-plugin dev ./my-demo/my-demo.exe
+
+# 4. 打包为可导入的 ZIP 安装包
+go run ./tools/fl-plugin pack -out ./dist/vendor.demo.zip ./my-demo
+```
+
 
 升级和卸载均不删除插件独立数据目录。
 

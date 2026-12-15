@@ -1,5 +1,9 @@
 /build/
+/dist/
+/.tmp/
 *.exe
 !plugins/monitor/pawnio_assets/PawnIO_setup.exe
+*.zip
 *.key
+*.pem
 *.log

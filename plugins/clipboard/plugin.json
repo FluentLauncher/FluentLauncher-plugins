@@ -4,12 +4,19 @@
   "version": "1.0.2",
   "protocolVersion": 1,
   "executable": "clipboard.exe",
+  "backgroundStartup": true,
   "keywords": [
     "clip",
     "clipboard",
     "剪贴板"
   ],
   "permissions": [],
+  "hostServices": [
+    {
+      "name": "clipboard.writeText",
+      "version": 1
+    }
+  ],
   "description": "记录复制过的文本（仅内存、最多 50 条、退出即清空），输入 clip 搜索，回车复制。",
   "commands": [
     {

@@ -26,6 +26,7 @@ var (
 
 	procGetClipboardSequenceNumber   = user32.NewProc("GetClipboardSequenceNumber")
 	procIsClipboardFormatAvailable   = user32.NewProc("IsClipboardFormatAvailable")
+	procRegisterClipboardFormatW     = user32.NewProc("RegisterClipboardFormatW")
 	procAddClipboardFormatListener   = user32.NewProc("AddClipboardFormatListener")
 	procRemoveClipboardFormatListner = user32.NewProc("RemoveClipboardFormatListener")
 	procRegisterClassExW             = user32.NewProc("RegisterClassExW")
@@ -70,10 +71,52 @@ type clipMsg struct {
 }
 
 var (
-	watchMu   sync.Mutex
-	watchPush func(string)
-	watchLast uint32
+	watchMu       sync.Mutex
+	watchPush     func(string)
+	watchLast     uint32
+	privacyOnce   sync.Once
+	fmtExcludeMon uintptr
+	fmtCanHistory uintptr
 )
+
+func initPrivacyFormats() {
+	privacyOnce.Do(func() {
+		if p, err := windows.UTF16PtrFromString("ExcludeClipboardContentFromMonitorProcessing"); err == nil {
+			fmtExcludeMon = sysN(procRegisterClipboardFormatW, uintptr(unsafe.Pointer(p)))
+		}
+		if p, err := windows.UTF16PtrFromString("CanIncludeInClipboardHistory"); err == nil {
+			fmtCanHistory = sysN(procRegisterClipboardFormatW, uintptr(unsafe.Pointer(p)))
+		}
+	})
+}
+
+// isPrivateClipboardContent honors Windows clipboard privacy formats set by
+// password managers and sensitive applications. Caller must hold OpenClipboard.
+func isPrivateClipboardContent() bool {
+	initPrivacyFormats()
+	if fmtExcludeMon != 0 && sysN(procIsClipboardFormatAvailable, fmtExcludeMon) != 0 {
+		return true
+	}
+	if fmtCanHistory != 0 && sysN(procIsClipboardFormatAvailable, fmtCanHistory) != 0 {
+		handle := sysN(procGetClipboardData, fmtCanHistory)
+		if handle != 0 {
+			locked := sysN(procGlobalLock, handle)
+			if locked != 0 {
+				defer sysN(procGlobalUnlock, handle)
+				if sysN(procGlobalSize, handle) >= 4 {
+					var val uint32
+					var read uintptr
+					ok := sysN(procReadProcessMemory, sysN(procGetCurrentProcess), locked,
+						uintptr(unsafe.Pointer(&val)), 4, uintptr(unsafe.Pointer(&read)))
+					if ok != 0 && read == 4 && val == 0 {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
 
 var clipWndProcCB = syscall.NewCallback(func(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 	switch msg {
@@ -191,10 +234,21 @@ func readClipboardText() string {
 	if sysN(procIsClipboardFormatAvailable, cfUnicodeText) == 0 {
 		return ""
 	}
-	if sysN(procOpenClipboard, 0) == 0 {
+	opened := false
+	for range 5 {
+		if sysN(procOpenClipboard, 0) != 0 {
+			opened = true
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !opened {
 		return ""
 	}
 	defer sysN(procCloseClipboard)
+	if isPrivateClipboardContent() {
+		return ""
+	}
 	handle := sysN(procGetClipboardData, cfUnicodeText)
 	if handle == 0 {
 		return ""

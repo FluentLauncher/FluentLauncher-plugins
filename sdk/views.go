@@ -2,6 +2,7 @@ package pluginsdk
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 )
 
@@ -44,9 +45,47 @@ const (
 	ControlSelect = "select"
 	ControlNumber = "number"
 	ControlText   = "text"
+	ControlSecret = "secret"
 	ControlChips  = "chips"
 	ControlColor  = "color"
 )
+
+// Built-in icon names recognized by ViewButton.Icon on the launcher host.
+const (
+	IconBack       = "back"
+	IconWindow     = "window"
+	IconPin        = "pin"
+	IconVolume     = "volume"
+	IconStar       = "star"
+	IconStarFilled = "star-filled"
+	IconCopy       = "copy"
+	IconRefresh    = "refresh"
+	IconExternal   = "external"
+	IconDownload   = "download"
+	IconSwap       = "swap"
+	IconCheck      = "check"
+	IconTrash      = "trash"
+	IconBook       = "book"
+)
+
+// EncodeOpenViewAction serializes an OpenViewAction for Action.Value when Kind == KindOpenView.
+func EncodeOpenViewAction(action OpenViewAction) string {
+	data, err := json.Marshal(action)
+	if err != nil {
+		return action.ViewID
+	}
+	return string(data)
+}
+
+// NewOpenViewAction builds a Result Action that opens a declarative plugin view.
+func NewOpenViewAction(id, title, viewID string, params map[string]string, detached bool) Action {
+	return Action{
+		ID:    id,
+		Title: title,
+		Kind:  KindOpenView,
+		Value: EncodeOpenViewAction(OpenViewAction{ViewID: viewID, Params: params, Detached: detached}),
+	}
+}
 
 // OpenViewAction is the optional structured JSON payload for Action.Value when Kind == KindOpenView.
 type OpenViewAction struct {
@@ -184,6 +223,37 @@ type ViewControl struct {
 
 // Float64 returns a pointer to v for optional numeric constraints like Min/Max/Step.
 func Float64(v float64) *float64 { return &v }
+
+// ControlBlock wraps a ViewControl into a ViewBlock of kind BlockControl.
+func ControlBlock(ctrl ViewControl) ViewBlock {
+	c := ctrl
+	return ViewBlock{Kind: BlockControl, Control: &c}
+}
+
+// SwitchControl builds a toggle switch control block.
+func SwitchControl(id, title, description string, value bool) ViewBlock {
+	return ControlBlock(ViewControl{ID: id, Kind: ControlSwitch, Title: title, Description: description, BoolValue: value})
+}
+
+// TextControl builds a single-line text input control block.
+func TextControl(id, title, description, value, placeholder string) ViewBlock {
+	return ControlBlock(ViewControl{ID: id, Kind: ControlText, Title: title, Description: description, TextValue: value, Placeholder: placeholder})
+}
+
+// SecretControl builds a masked password/API-key input control block.
+func SecretControl(id, title, description, value, placeholder string) ViewBlock {
+	return ControlBlock(ViewControl{ID: id, Kind: ControlSecret, Title: title, Description: description, TextValue: value, Placeholder: placeholder})
+}
+
+// SelectControl builds a dropdown selector control block.
+func SelectControl(id, title, description, value string, options []ViewControlOption) ViewBlock {
+	return ControlBlock(ViewControl{ID: id, Kind: ControlSelect, Title: title, Description: description, TextValue: value, Options: options})
+}
+
+// SliderControl builds a numeric slider control block.
+func SliderControl(id, title, description string, value, minV, maxV, step float64, unit string) ViewBlock {
+	return ControlBlock(ViewControl{ID: id, Kind: ControlSlider, Title: title, Description: description, NumberValue: value, Min: Float64(minV), Max: Float64(maxV), Step: Float64(step), Unit: unit})
+}
 
 // ViewHandler is optional. Implementing it advertises the "views.v1" capability
 // so the launcher can host rich interactive views in-panel or in a detached window.

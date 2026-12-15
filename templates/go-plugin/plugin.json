@@ -1,22 +1,70 @@
 {
   "id": "vendor.example",
-  "name": "我的插件",
+  "name": "Example Plugin",
   "version": "1.0.0",
   "protocolVersion": 1,
   "executable": "example.exe",
   "keywords": [
-    "example"
+    "example",
+    "ex"
   ],
   "permissions": [],
-  "description": "输入 example 加文本，返回可复制的结果",
+  "hostServices": [
+    {
+      "name": "ui.notify",
+      "version": 1
+    },
+    {
+      "name": "settings.get",
+      "version": 1
+    },
+    {
+      "name": "settings.set",
+      "version": 1
+    },
+    {
+      "name": "secrets.get",
+      "version": 1
+    },
+    {
+      "name": "secrets.set",
+      "version": 1
+    }
+  ],
+  "settingsView": "settings",
+  "settings": [
+    {
+      "id": "prefix",
+      "title": "Output prefix",
+      "description": "Prepended to echoed text",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "id": "notify",
+      "title": "Show notification",
+      "description": "Show a host notification after running the command",
+      "type": "bool",
+      "default": true
+    }
+  ],
+  "description": "Starter FluentLauncher Go plugin demonstrating queries, commands, settings, themes, locale changes, and declarative views.",
+  "usage": "Type example hello to echo text, or open the interactive view from the result actions.",
   "commands": [
     {
       "id": "show-plugin",
-      "title": "打开我的插件",
+      "title": "Open Example Plugin",
       "scope": "global",
       "defaultShortcuts": [],
       "activation": "showQuery",
       "query": "example "
+    },
+    {
+      "id": "quick-ping",
+      "title": "Run Example Background Command",
+      "scope": "global",
+      "defaultShortcuts": [],
+      "activation": "invoke"
     }
   ]
 }

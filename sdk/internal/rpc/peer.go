@@ -201,11 +201,18 @@ func (p *Peer) readLoop() {
 			defer func() { p.mu.Lock(); delete(p.active, key); p.mu.Unlock(); <-p.slots }()
 			var result any
 			var err error
-			if p.handle == nil {
-				err = &Error{Code: -32601, Message: "method not supported"}
-			} else {
-				result, err = p.handle(ctx, msg.Method, msg.Params)
-			}
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						err = &Error{Code: -32603, Message: fmt.Sprintf("plugin handler panic: %v", r)}
+					}
+				}()
+				if p.handle == nil {
+					err = &Error{Code: -32601, Message: "method not supported"}
+				} else {
+					result, err = p.handle(ctx, msg.Method, msg.Params)
+				}
+			}()
 			if p.ctx.Err() != nil {
 				return
 			}

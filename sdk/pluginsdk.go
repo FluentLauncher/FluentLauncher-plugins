@@ -167,28 +167,18 @@ func Serve(pluginID string, handler Handler) error {
 	return ServeIO(pluginID, handler, os.Stdin, os.Stdout)
 }
 
-// ServeFromManifest is Serve with the id read from the plugin.json next to the
-// running executable, so the two cannot drift apart.
+// ServeFromManifest is Serve with the id and requiredHostServices read once
+// from the plugin.json next to the running executable, so they cannot drift apart.
 func ServeFromManifest(handler Handler) error {
-	id, err := ManifestID()
-	if err != nil {
-		return err
-	}
 	executable, err := os.Executable()
 	if err != nil {
-		return err
+		return fmt.Errorf("无法定位插件程序：%w", err)
 	}
-	data, err := os.ReadFile(filepath.Join(filepath.Dir(executable), "plugin.json"))
+	id, required, err := readManifestMeta(filepath.Dir(executable))
 	if err != nil {
 		return err
 	}
-	var metadata struct {
-		Required []HostService `json:"requiredHostServices"`
-	}
-	if err := json.Unmarshal(data, &metadata); err != nil {
-		return err
-	}
-	server := &server{pluginID: id, handler: handler, output: os.Stdout, required: metadata.Required}
+	server := &server{pluginID: id, handler: handler, output: os.Stdout, required: required}
 	return server.run(bufio.NewReaderSize(os.Stdin, 64*1024))
 }
 
@@ -202,24 +192,30 @@ func ManifestID() (string, error) {
 }
 
 func readManifestID(dir string) (string, error) {
+	id, _, err := readManifestMeta(dir)
+	return id, err
+}
+
+func readManifestMeta(dir string) (string, []HostService, error) {
 	path := filepath.Join(dir, "plugin.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return "", fmt.Errorf("插件程序同目录缺少 plugin.json（%s）", path)
+			return "", nil, fmt.Errorf("插件程序同目录缺少 plugin.json（%s）", path)
 		}
-		return "", fmt.Errorf("无法读取 %s：%w", path, err)
+		return "", nil, fmt.Errorf("无法读取 %s：%w", path, err)
 	}
 	var manifest struct {
-		ID string `json:"id"`
+		ID       string        `json:"id"`
+		Required []HostService `json:"requiredHostServices"`
 	}
 	if err := json.Unmarshal(data, &manifest); err != nil {
-		return "", fmt.Errorf("plugin.json 格式错误：%w", err)
+		return "", nil, fmt.Errorf("plugin.json 格式错误：%w", err)
 	}
 	if manifest.ID == "" {
-		return "", errors.New("plugin.json 缺少 id")
+		return "", nil, errors.New("plugin.json 缺少 id")
 	}
-	return manifest.ID, nil
+	return manifest.ID, manifest.Required, nil
 }
 
 func ServeIO(pluginID string, handler Handler, input io.Reader, output io.Writer) error {
@@ -245,8 +241,11 @@ func (s *server) run(input io.Reader) error {
 }
 
 func (s *server) handle(ctx context.Context, req request) (any, error) {
-	if len(s.required) > 0 && !s.configured.Load() && (req.Method == "query" || req.Method == "execute" || req.Method == "executeCommand") {
-		return nil, errors.New("插件需要新版宿主提供所需服务，请更新 FluentLauncher")
+	if len(s.required) > 0 && !s.configured.Load() {
+		switch req.Method {
+		case "query", "execute", "executeCommand", "openView", "viewEvent", "closeView":
+			return nil, errors.New("插件需要新版宿主提供所需服务，请更新 FluentLauncher")
+		}
 	}
 	switch req.Method {
 	case "initialize":
@@ -265,6 +264,9 @@ func (s *server) handle(ctx context.Context, req request) (any, error) {
 		}
 		if _, ok := s.handler.(SettingsHandler); ok {
 			result.Capabilities = append(result.Capabilities, "settings")
+		}
+		if _, ok := s.handler.(LocaleHandler); ok {
+			result.Capabilities = append(result.Capabilities, "locale")
 		}
 		if _, ok := s.handler.(ViewHandler); ok {
 			result.Capabilities = append(result.Capabilities, "views.v1")
@@ -306,6 +308,18 @@ func (s *server) handle(ctx context.Context, req request) (any, error) {
 			return nil, errors.New("插件未实现 settings")
 		}
 		return map[string]any{}, handler.SettingsChanged(ctx)
+	case "localeChanged":
+		handler, ok := s.handler.(LocaleHandler)
+		if !ok {
+			return nil, errors.New("插件未实现 locale")
+		}
+		var payload struct {
+			Locale string `json:"locale"`
+		}
+		if err := json.Unmarshal(req.Params, &payload); err != nil {
+			return nil, err
+		}
+		return map[string]any{}, handler.LocaleChanged(ctx, payload.Locale)
 	case "setTheme":
 		handler, ok := s.handler.(ThemeHandler)
 		if !ok {

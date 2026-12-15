@@ -37,7 +37,12 @@ type manifest struct {
 	ProtocolVersion   int    `json:"protocolVersion"`
 	Executable        string `json:"executable"`
 	Icon              string `json:"icon,omitempty"`
-	Keywords          []string `json:"keywords"`
+	Keywords             []string `json:"keywords"`
+	HostServices         []string `json:"hostServices,omitempty"`
+	RequiredHostServices []struct {
+		Name    string `json:"name"`
+		Version int    `json:"version"`
+	} `json:"requiredHostServices,omitempty"`
 	Description       string `json:"description"`
 	BackgroundStartup bool   `json:"backgroundStartup,omitempty"`
 	SettingsView      string `json:"settingsView,omitempty"`
@@ -123,9 +128,9 @@ func cmdInit(args []string) error {
   "keywords": [%q],
   "permissions": [],
   "hostServices": [
-    {"name": "ui.notify", "version": 1},
-    {"name": "settings.get", "version": 1},
-    {"name": "settings.set", "version": 1}
+    "ui.notify",
+    "settings.get",
+    "settings.set"
   ],
   "description": "A FluentLauncher plugin."
 }

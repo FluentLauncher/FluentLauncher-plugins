@@ -4,14 +4,25 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/FluentLauncher/FluentLauncher-plugins/sdk"
 )
 
 type shotMockHost struct {
-	locale string
-	opened []string
+	locale      string
+	opened      []string
+	shownQuery  []string
+	copiedTexts []string
+	services    map[string]bool
 }
 
 func (m *shotMockHost) Configuration() pluginsdk.HostConfiguration {
@@ -19,15 +30,34 @@ func (m *shotMockHost) Configuration() pluginsdk.HostConfiguration {
 }
 
 func (m *shotMockHost) Supports(service string, _ int) bool {
-	return service == "view.open" || service == "view.update" || service == "view.close"
+	if m.services != nil {
+		return m.services[service]
+	}
+	return service == "view.open" || service == "view.update" || service == "view.close" ||
+		service == "launcher.show" || service == "clipboard.writeText"
 }
 
 func (m *shotMockHost) Call(_ context.Context, service string, params any, _ any) error {
-	if service == "view.open" {
-		if payload, ok := params.(map[string]any); ok {
-			if id, ok := payload["viewId"].(string); ok {
-				m.opened = append(m.opened, id)
-			}
+	var payload map[string]any
+	if pm, ok := params.(map[string]any); ok {
+		payload = pm
+	} else if params != nil {
+		if raw, err := json.Marshal(params); err == nil {
+			_ = json.Unmarshal(raw, &payload)
+		}
+	}
+	switch service {
+	case "view.open":
+		if id, ok := payload["viewId"].(string); ok {
+			m.opened = append(m.opened, id)
+		}
+	case "launcher.show":
+		if q, ok := payload["query"].(string); ok {
+			m.shownQuery = append(m.shownQuery, q)
+		}
+	case "clipboard.writeText":
+		if txt, ok := payload["text"].(string); ok {
+			m.copiedTexts = append(m.copiedTexts, txt)
 		}
 	}
 	return nil
@@ -184,5 +214,134 @@ func TestScreenshotSettingsViewTabsConditionalsPersistenceAndI18n(t *testing.T) 
 	}
 	if res, err := h.HandleViewEvent(ctx, pluginsdk.ViewEvent{SessionID: "shot-1", ViewID: viewIDSettings, Type: pluginsdk.ViewEventTab, TargetID: stabCapture}); err != nil || !res.Close {
 		t.Fatalf("expected closed session to return Close=true, got %+v err=%v", res, err)
+	}
+}
+
+func TestScreenshotSaveFormatTemplateOCRViewAndLocale(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	ctx := context.Background()
+
+	// 1. Filename template & JPEG export round-trip.
+	now := time.Date(2026, 12, 15, 9, 30, 45, 123000000, time.UTC)
+	name := formatScreenshotFilename("Cap_{date}_{hms}:bad*", "jpeg", now)
+	if name != "Cap_20261215_093045_bad_.jpg" {
+		t.Fatalf("unexpected formatted filename: %q", name)
+	}
+	img := image.NewRGBA(image.Rect(0, 0, 32, 32))
+	for y := 0; y < 32; y++ {
+		for x := 0; x < 32; x++ {
+			img.SetRGBA(x, y, color.RGBA{R: 200, G: 120, B: 40, A: 255})
+		}
+	}
+	jpgPath := filepath.Join(t.TempDir(), name)
+	if err := saveImage(jpgPath, img, "jpeg", 88, true); err != nil {
+		t.Fatalf("saveImage jpeg: %v", err)
+	}
+	f, err := os.Open(jpgPath)
+	if err != nil {
+		t.Fatalf("open jpeg: %v", err)
+	}
+	defer f.Close()
+	if _, err := jpeg.Decode(f); err != nil {
+		t.Fatalf("decode saved jpeg: %v", err)
+	}
+
+	// 2. Settings view: saveDir, imageFormat=jpeg -> jpegQuality slider appears, LocaleChanged updates Query.
+	d := &desktop{preferences: defaultPreferences()}
+	h := handler{desktop: d}
+	host := &shotMockHost{locale: "zh-CN"}
+	h.SetHost(host)
+
+	vm, err := h.OpenView(ctx, pluginsdk.ViewOpenRequest{SessionID: "s-cfg", ViewID: viewIDSettings})
+	if err != nil {
+		t.Fatalf("OpenView: %v", err)
+	}
+	ctrls := collectShotControls(vm.Blocks)
+	if ctrls["saveDir"] == nil || ctrls["filenameTemplate"] == nil || ctrls["imageFormat"] == nil || ctrls["jpegQuality"] != nil {
+		t.Fatalf("unexpected initial save controls: %+v", ctrls)
+	}
+	res, err := h.HandleViewEvent(ctx, pluginsdk.ViewEvent{
+		SessionID: "s-cfg", ViewID: viewIDSettings, Type: pluginsdk.ViewEventChange,
+		TargetID: "imageFormat", Value: "jpeg",
+	})
+	if err != nil || res.View == nil {
+		t.Fatalf("change imageFormat: %v", err)
+	}
+	if collectShotControls(res.View.Blocks)["jpegQuality"] == nil {
+		t.Fatal("expected jpegQuality slider when imageFormat=jpeg")
+	}
+
+	// Live locale switch updates Query results.
+	if err := h.LocaleChanged(ctx, "en-US"); err != nil {
+		t.Fatalf("LocaleChanged: %v", err)
+	}
+	rows, err := h.Query(ctx, pluginsdk.Query{Text: "ocr", MaxResults: 5})
+	if err != nil || len(rows) == 0 || !strings.Contains(rows[0].Title, "OCR") {
+		t.Fatalf("expected English OCR query result after LocaleChanged, got %+v err=%v", rows, err)
+	}
+
+	// 3. OCR Result View: edit, copy, translate, lookup.
+	ocrVM, err := h.OpenView(ctx, pluginsdk.ViewOpenRequest{
+		SessionID: "ocr-1", ViewID: viewIDOCR, Params: map[string]string{"text": "ephemeral"},
+	})
+	if err != nil || ocrVM.ViewID != viewIDOCR || ocrVM.InputValue != "ephemeral" {
+		t.Fatalf("unexpected ocr view: %+v err=%v", ocrVM, err)
+	}
+	res, err = h.HandleViewEvent(ctx, pluginsdk.ViewEvent{
+		SessionID: "ocr-1", ViewID: viewIDOCR, Type: pluginsdk.ViewEventInput, Value: "Hello world\nSecond line",
+	})
+	if err != nil || res.View == nil || res.View.InputValue != "Hello world\nSecond line" {
+		t.Fatalf("ocr input edit failed: %+v err=%v", res, err)
+	}
+	_, err = h.HandleViewEvent(ctx, pluginsdk.ViewEvent{
+		SessionID: "ocr-1", ViewID: viewIDOCR, Type: pluginsdk.ViewEventAction, TargetID: "ocr_copy",
+	})
+	if err != nil || len(host.copiedTexts) != 1 || host.copiedTexts[0] != "Hello world\nSecond line" {
+		t.Fatalf("ocr copy failed: copied=%+v err=%v", host.copiedTexts, err)
+	}
+	res, err = h.HandleViewEvent(ctx, pluginsdk.ViewEvent{
+		SessionID: "ocr-1", ViewID: viewIDOCR, Type: pluginsdk.ViewEventAction, TargetID: "ocr_translate",
+	})
+	if err != nil || !res.Close || len(host.shownQuery) != 1 || host.shownQuery[0] != "fy Hello world Second line" {
+		t.Fatalf("ocr translate failed: shown=%+v res=%+v err=%v", host.shownQuery, res, err)
+	}
+}
+
+func TestHighlighterAndGaussianBlurAnnotations(t *testing.T) {
+	// High-contrast checkerboard image to verify blur smooths contrast and highlighter tints semi-transparently.
+	src := image.NewRGBA(image.Rect(0, 0, 80, 60))
+	for y := 0; y < 60; y++ {
+		for x := 0; x < 80; x++ {
+			if (x/4+y/4)%2 == 0 {
+				src.SetRGBA(x, y, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+			} else {
+				src.SetRGBA(x, y, color.RGBA{R: 20, G: 20, B: 20, A: 255})
+			}
+		}
+	}
+	marks := []annotation{
+		{kind: "highlighter", points: []image.Point{{10, 15}, {40, 15}}, color: 0xfacc15, width: 3},
+		{kind: "blur", points: []image.Point{{10, 30}, {60, 55}}, width: 4},
+	}
+	out, err := renderAnnotations(src, marks)
+	if err != nil {
+		t.Fatalf("renderAnnotations: %v", err)
+	}
+	// Highlighter over dark square should keep dark base partially visible (semi-transparent, not opaque yellow).
+	hl := out.RGBAAt(25, 15)
+	if hl.R <= 50 || hl.R >= 250 || hl.G <= 40 {
+		t.Fatalf("expected translucent yellow highlighter blend, got %+v", hl)
+	}
+	// Blur region interior should smooth extremes away from pure 255 / 20.
+	bl := out.RGBAAt(35, 42)
+	if bl.R < 70 || bl.R > 210 {
+		t.Fatalf("expected Gaussian blur to smooth checkerboard contrast, got %+v", bl)
+	}
+	// Hit-testing & handles work for both new mark kinds.
+	if !marks[0].hitBody(image.Pt(25, 15), image.Rectangle{}, 4) {
+		t.Fatal("expected highlighter hitBody true")
+	}
+	if !marks[1].hitBody(image.Pt(35, 42), image.Rectangle{}, 4) || len(marks[1].handles(image.Rectangle{})) != 8 {
+		t.Fatal("expected blur hitBody true and 8 resize handles")
 	}
 }

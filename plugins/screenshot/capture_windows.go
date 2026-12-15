@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/jpeg"
 	"image/png"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 	"unsafe"
 
@@ -139,7 +141,78 @@ func screenshotName(now time.Time) string {
 	return "Screenshot_" + now.Format("20060102_150405.000000000") + ".png"
 }
 
+func normalizeImageFormat(format string) string {
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "jpg", "jpeg":
+		return "jpeg"
+	default:
+		return "png"
+	}
+}
+
+func normalizeJPEGQuality(q int) int {
+	if q <= 0 {
+		return 92
+	}
+	return max(60, min(100, q))
+}
+
+func resolveSaveDir(custom string, fallback func() (string, error)) (string, error) {
+	dir := strings.TrimSpace(custom)
+	if dir != "" {
+		dir = os.ExpandEnv(dir)
+		return filepath.Clean(dir), nil
+	}
+	return fallback()
+}
+
+// formatScreenshotFilename expands filename templates such as "Screenshot_{time}"
+// and appends the appropriate extension (.png or .jpg).
+func formatScreenshotFilename(tpl, format string, now time.Time) string {
+	ext := ".png"
+	if normalizeImageFormat(format) == "jpeg" {
+		ext = ".jpg"
+	}
+	base := strings.TrimSpace(tpl)
+	if base == "" {
+		return "Screenshot_" + now.Format("20060102_150405.000000000") + ext
+	}
+	repl := strings.NewReplacer(
+		"{datetime}", now.Format("20060102_150405"),
+		"{time}", now.Format("20060102_150405.000"),
+		"{date}", now.Format("20060102"),
+		"{hms}", now.Format("150405"),
+		"{year}", now.Format("2006"),
+		"{month}", now.Format("01"),
+		"{day}", now.Format("02"),
+		"{unix}", fmt.Sprintf("%d", now.Unix()),
+	)
+	base = repl.Replace(base)
+	// Strip unsafe Windows filename characters.
+	base = strings.Map(func(r rune) rune {
+		switch r {
+		case '/', '\\', ':', '*', '?', '"', '<', '>', '|':
+			return '_'
+		default:
+			return r
+		}
+	}, base)
+	base = strings.TrimSpace(strings.Trim(base, "."))
+	if base == "" {
+		base = "Screenshot_" + now.Format("20060102_150405.000")
+	}
+	low := strings.ToLower(base)
+	if strings.HasSuffix(low, ".png") || strings.HasSuffix(low, ".jpg") || strings.HasSuffix(low, ".jpeg") {
+		return base
+	}
+	return base + ext
+}
+
 func savePNG(path string, img *image.RGBA, exclusive bool) error {
+	return saveImage(path, img, "png", 92, exclusive)
+}
+
+func saveImage(path string, img *image.RGBA, format string, jpegQuality int, exclusive bool) error {
 	flag := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
 	if exclusive {
 		flag = os.O_CREATE | os.O_WRONLY | os.O_EXCL
@@ -148,7 +221,14 @@ func savePNG(path string, img *image.RGBA, exclusive bool) error {
 	if err != nil {
 		return err
 	}
-	encodeErr := png.Encode(f, img)
+	ext := strings.ToLower(filepath.Ext(path))
+	useJPEG := ext == ".jpg" || ext == ".jpeg" || (ext == "" && normalizeImageFormat(format) == "jpeg")
+	var encodeErr error
+	if useJPEG {
+		encodeErr = jpeg.Encode(f, img, &jpeg.Options{Quality: normalizeJPEGQuality(jpegQuality)})
+	} else {
+		encodeErr = png.Encode(f, img)
+	}
 	closeErr := f.Close()
 	return errors.Join(encodeErr, closeErr)
 }
@@ -173,11 +253,51 @@ type openFilename struct {
 }
 
 func chooseSavePath(owner uintptr) (string, error) {
-	dir, err := screenshotDirectory()
+	return chooseSavePathWithPrefs(owner, defaultPreferences())
+}
+
+func chooseSavePathWithPrefs(owner uintptr, prefs preferences) (string, error) {
+	dir, err := resolveSaveDir(prefs.SaveDir, screenshotDirectory)
 	if err != nil {
 		return "", err
 	}
-	return chooseSave(owner, "保存截图", screenshotName(time.Now()), dir, "PNG", "png")
+	format := normalizeImageFormat(prefs.ImageFormat)
+	name := formatScreenshotFilename(prefs.FilenameTemplate, format, time.Now())
+	return chooseImageSave(owner, "保存截图", name, dir, format)
+}
+
+func chooseImageSave(owner uintptr, title, name, dir, format string) (string, error) {
+	file := make([]uint16, 32768)
+	copy(file, windows.StringToUTF16(name))
+	var filter []uint16
+	var defaultExt string
+	if format == "jpeg" {
+		filter = append(filter, windows.StringToUTF16("JPEG (*.jpg;*.jpeg)")...)
+		filter = append(filter, windows.StringToUTF16("*.jpg;*.jpeg")...)
+		filter = append(filter, windows.StringToUTF16("PNG (*.png)")...)
+		filter = append(filter, windows.StringToUTF16("*.png")...)
+		defaultExt = "jpg"
+	} else {
+		filter = append(filter, windows.StringToUTF16("PNG (*.png)")...)
+		filter = append(filter, windows.StringToUTF16("*.png")...)
+		filter = append(filter, windows.StringToUTF16("JPEG (*.jpg;*.jpeg)")...)
+		filter = append(filter, windows.StringToUTF16("*.jpg;*.jpeg")...)
+		defaultExt = "png"
+	}
+	filter = append(filter, 0)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return "", err
+	}
+	opts := openFilename{Size: uint32(unsafe.Sizeof(openFilename{})), Owner: owner,
+		Filter: &filter[0], FilterIndex: 1, File: &file[0], MaxFile: uint32(len(file)), InitialDir: u16(dir),
+		Title: u16(title), DefaultExt: u16(defaultExt), Flags: 0x00000002 | 0x00000800 | 0x00080000 | 0x00000008}
+	if call(comdlg32, "GetSaveFileNameW", ptr(&opts)) == 0 {
+		if code := call(comdlg32, "CommDlgExtendedError"); code != 0 {
+			return "", fmt.Errorf("保存对话框失败：0x%x", code)
+		}
+		return "", nil
+	}
+	return windows.UTF16ToString(file), nil
 }
 
 // chooseSave returns "" when the user cancels the dialog.
@@ -234,19 +354,48 @@ func (a annotationPreferences) normalized() annotationPreferences {
 }
 
 type preferences struct {
-	IncludePins  bool                  `json:"includePins"`
-	NewPinShadow bool                  `json:"newPinShadow"`
-	SnapWindows  bool                  `json:"snapWindows"`
-	SnapElements bool                  `json:"snapElements"`
-	Recording    recordPreferences     `json:"recording"`
-	Annotation   annotationPreferences `json:"annotation"`
+	IncludePins      bool                  `json:"includePins"`
+	NewPinShadow     bool                  `json:"newPinShadow"`
+	SnapWindows      bool                  `json:"snapWindows"`
+	SnapElements     bool                  `json:"snapElements"`
+	SaveDir          string                `json:"saveDir,omitempty"`
+	RecordSaveDir    string                `json:"recordSaveDir,omitempty"`
+	FilenameTemplate string                `json:"filenameTemplate,omitempty"`
+	ImageFormat      string                `json:"imageFormat,omitempty"`
+	JPEGQuality      int                   `json:"jpegQuality,omitempty"`
+	OCRLanguage      string                `json:"ocrLanguage,omitempty"`
+	OCRShowDialog    bool                  `json:"ocrShowDialog"`
+	Recording        recordPreferences     `json:"recording"`
+	Annotation       annotationPreferences `json:"annotation"`
+}
+
+func (p preferences) normalized() preferences {
+	p.SaveDir = strings.TrimSpace(p.SaveDir)
+	p.RecordSaveDir = strings.TrimSpace(p.RecordSaveDir)
+	p.FilenameTemplate = strings.TrimSpace(p.FilenameTemplate)
+	p.ImageFormat = normalizeImageFormat(p.ImageFormat)
+	p.JPEGQuality = normalizeJPEGQuality(p.JPEGQuality)
+	p.OCRLanguage = strings.TrimSpace(p.OCRLanguage)
+	p.Recording = p.Recording.normalized()
+	p.Annotation = p.Annotation.normalized()
+	return p
 }
 
 func preferencesPath() string {
 	return filepath.Join(os.Getenv("LOCALAPPDATA"), "FluentLauncher", "plugin-data", "official.screenshot", "settings.json")
 }
 func defaultPreferences() preferences {
-	return preferences{IncludePins: true, NewPinShadow: true, SnapWindows: true, SnapElements: true, Recording: defaultRecordPreferences()}
+	return preferences{
+		IncludePins:      true,
+		NewPinShadow:     true,
+		SnapWindows:      true,
+		SnapElements:     true,
+		FilenameTemplate: "Screenshot_{time}",
+		ImageFormat:      "png",
+		JPEGQuality:      92,
+		OCRShowDialog:    true,
+		Recording:        defaultRecordPreferences(),
+	}
 }
 
 func loadPreferences() preferences {
@@ -255,9 +404,7 @@ func loadPreferences() preferences {
 	if data, err := os.ReadFile(preferencesPath()); err == nil {
 		_ = json.Unmarshal(data, &p)
 	}
-	p.Recording = p.Recording.normalized()
-	p.Annotation = p.Annotation.normalized()
-	return p
+	return p.normalized()
 }
 func savePreferences(p preferences) error {
 	path := preferencesPath()

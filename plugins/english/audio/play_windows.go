@@ -97,6 +97,44 @@ func (p *Player) PlayAsync(text, audioURL string) error {
 	})
 }
 
+// TestSpeak validates the configured custom TTS provider (without falling back
+// to free endpoints) and plays the synthesized sample when successful.
+func (p *Player) TestSpeak(ctx context.Context, cfg TTSConfig, req SpeakRequest) error {
+	req.Text = strings.TrimSpace(req.Text)
+	if req.Text == "" {
+		return errors.New("没有可朗读的内容")
+	}
+	p.Configure(cfg)
+	provider := strings.ToLower(strings.TrimSpace(cfg.Provider))
+	if provider == "" || provider == "auto" || provider == "system" {
+		return p.SpeakAsync(req)
+	}
+	primary, err := BuildPrimaryTTSProvider(cfg)
+	if err != nil {
+		return err
+	}
+	if primary == nil {
+		return p.SpeakAsync(req)
+	}
+	data, err := primary.SynthesizeMP3(ctx, req)
+	if err != nil {
+		return err
+	}
+	p.mu.Lock()
+	cacheDir := p.cacheDir
+	p.mu.Unlock()
+	path, err := writeAudioCache(cacheDir, req, data)
+	if err != nil {
+		return err
+	}
+	go func() {
+		playCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		_ = playMP3WithMCI(playCtx, path)
+	}()
+	return nil
+}
+
 // SpeakAsync plays pronunciation asynchronously, canceling any in-flight playback first.
 func (p *Player) SpeakAsync(req SpeakRequest) error {
 	req.Text = strings.TrimSpace(req.Text)
@@ -138,6 +176,45 @@ func (p *Player) SpeakAsync(req SpeakRequest) error {
 	return nil
 }
 
+func audioExtension(data []byte) string {
+	if len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WAVE" {
+		return ".wav"
+	}
+	return ".mp3"
+}
+
+func writeAudioCache(cacheDir string, req SpeakRequest, data []byte) (string, error) {
+	if cacheDir == "" {
+		cacheDir = os.TempDir()
+	}
+	audioDir := filepath.Join(cacheDir, "audio")
+	if err := os.MkdirAll(audioDir, 0755); err != nil {
+		return "", err
+	}
+	ext := audioExtension(data)
+	target := filepath.Join(audioDir, cacheKeyForSpeak(req)+ext)
+	tmp, err := os.CreateTemp(audioDir, "audio-*.tmp")
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	_ = os.Remove(target)
+	if err := os.Rename(tmpPath, target); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	return target, nil
+}
+
 func resolveOrSynthesizeMP3(ctx context.Context, cacheDir string, req SpeakRequest, providers []TTSProvider) (string, error) {
 	if cacheDir == "" {
 		cacheDir = os.TempDir()
@@ -147,9 +224,12 @@ func resolveOrSynthesizeMP3(ctx context.Context, cacheDir string, req SpeakReque
 		return "", err
 	}
 
-	target := filepath.Join(audioDir, cacheKeyForSpeak(req)+".mp3")
-	if info, err := os.Stat(target); err == nil && info.Size() > 256 {
-		return target, nil
+	baseKey := cacheKeyForSpeak(req)
+	for _, ext := range []string{".mp3", ".wav"} {
+		candidate := filepath.Join(audioDir, baseKey+ext)
+		if info, err := os.Stat(candidate); err == nil && info.Size() > 256 {
+			return candidate, nil
+		}
 	}
 
 	var data []byte
@@ -180,26 +260,7 @@ func resolveOrSynthesizeMP3(ctx context.Context, cacheDir string, req SpeakReque
 		}
 		return "", err
 	}
-
-	tmp, err := os.CreateTemp(audioDir, "mp3-*.tmp")
-	if err != nil {
-		return "", err
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		_ = os.Remove(tmpPath)
-		return "", err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return "", err
-	}
-	if err := os.Rename(tmpPath, target); err != nil {
-		_ = os.Remove(tmpPath)
-		return "", err
-	}
-	return target, nil
+	return writeAudioCache(cacheDir, req, data)
 }
 
 var mciMu sync.Mutex
@@ -211,7 +272,11 @@ func playMP3WithMCI(ctx context.Context, path string) error {
 	alias := "fl_english_audio"
 	_ = mciCommand("close " + alias)
 
-	openCmd := fmt.Sprintf(`open "%s" type mpegvideo alias %s`, path, alias)
+	mciType := "mpegvideo"
+	if strings.EqualFold(filepath.Ext(path), ".wav") {
+		mciType = "waveaudio"
+	}
+	openCmd := fmt.Sprintf(`open "%s" type %s alias %s`, path, mciType, alias)
 	if err := mciCommand(openCmd); err != nil {
 		return err
 	}

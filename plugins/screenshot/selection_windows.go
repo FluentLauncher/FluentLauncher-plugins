@@ -143,7 +143,7 @@ func (s *selectionWindow) close() {
 
 func (s *selectionWindow) toolbar() image.Rectangle {
 	scale := max(1.0, float64(call(user32, "GetDpiForWindow", s.hwnd))/96)
-	w, h := px(488, scale), px(34, scale)
+	w, h := px(548, scale), px(34, scale)
 	if s.tool != "" {
 		h = px(64, scale)
 	}
@@ -310,7 +310,7 @@ func (s *selectionWindow) handle(msg uint32, wparam, lparam uintptr) uintptr {
 			if idx, h := s.hitTestMarks(p); idx >= 0 {
 				s.selectedMark = idx
 				m := s.marks[idx]
-				if m.kind != "mosaic" {
+				if m.kind != "mosaic" && m.kind != "blur" {
 					s.ink = m.color
 					s.pickerHue, s.pickerSat, s.pickerVal = rgbToHSV(s.ink)
 				}
@@ -332,7 +332,7 @@ func (s *selectionWindow) handle(msg uint32, wparam, lparam uintptr) uintptr {
 				s.startText(p)
 			} else {
 				pts := []image.Point{p, p}
-				if s.tool == "pen" {
+				if s.tool == "pen" || s.tool == "highlighter" {
 					pts = []image.Point{p}
 				}
 				s.draft = &annotation{kind: s.tool, points: pts, color: s.ink, width: s.strokeWidth}
@@ -388,11 +388,15 @@ func (s *selectionWindow) handle(msg uint32, wparam, lparam uintptr) uintptr {
 		}
 		if s.draft != nil {
 			p := clampPoint(s.cursor, s.selected)
-			if s.draft.kind == "pen" {
+			if s.draft.kind == "pen" || s.draft.kind == "highlighter" {
 				prev := s.draft.points[len(s.draft.points)-1]
 				if p != prev {
 					s.draft.points = append(s.draft.points, p)
-					pad := max(4, (s.draft.width+1)/2+4)
+					w := s.draft.width
+					if s.draft.kind == "highlighter" {
+						w = max(14, w*5)
+					}
+					pad := max(4, (w+1)/2+4)
 					seg := orderedRect(prev, p)
 					dirty := image.Rect(seg.Min.X-pad, seg.Min.Y-pad, seg.Max.X+1+pad, seg.Max.Y+1+pad).Intersect(s.selected)
 					invalidateRect(s.hwnd, dirty)
@@ -457,7 +461,7 @@ func (s *selectionWindow) handle(msg uint32, wparam, lparam uintptr) uintptr {
 		}
 		if s.draft != nil {
 			p := clampPoint(s.cursor, s.selected)
-			if s.draft.kind == "pen" {
+			if s.draft.kind == "pen" || s.draft.kind == "highlighter" {
 				if p != s.draft.points[len(s.draft.points)-1] {
 					s.draft.points = append(s.draft.points, p)
 				}
@@ -469,7 +473,7 @@ func (s *selectionWindow) handle(msg uint32, wparam, lparam uintptr) uintptr {
 			}
 			m := *s.draft
 			s.draft = nil
-			if m.points[0] != m.points[len(m.points)-1] || (m.kind == "pen" && len(m.points) > 1) {
+			if m.points[0] != m.points[len(m.points)-1] || ((m.kind == "pen" || m.kind == "highlighter") && len(m.points) > 1) {
 				s.pushHistory()
 				s.marks = append(s.marks, m)
 				s.selectedMark = len(s.marks) - 1
@@ -550,6 +554,16 @@ func (s *selectionWindow) handle(msg uint32, wparam, lparam uintptr) uintptr {
 			s.closeColorPicker(true)
 			s.eyedropper = false
 			s.tool = "mosaic"
+			invalidate(s.hwnd)
+		case 'H':
+			s.closeColorPicker(true)
+			s.eyedropper = false
+			s.tool = "highlighter"
+			invalidate(s.hwnd)
+		case 'U':
+			s.closeColorPicker(true)
+			s.eyedropper = false
+			s.tool = "blur"
 			invalidate(s.hwnd)
 		case 'R', 'E', 'B', 'T':
 			s.closeColorPicker(true)
@@ -751,11 +765,12 @@ func (s *selectionWindow) draw(dc uintptr) {
 			call(gdi32, "RestoreDC", dc, coord(-1))
 		}
 	} else {
-		hint := "拖选截图区域，拖动边缘调整大小 · Esc / 右键取消"
+		cp := getShotUICopy(s.d.currentSettingsLang())
+		hint := cp.CanvasHint
 		if snap := s.snapCandidate(); !snap.Empty() {
 			s.background.draw(dc, snap, snap)
 			frame(dc, snap, s.d.theme.Accent, 2)
-			hint = fmt.Sprintf("%d × %d · 单击选中，滚轮切换范围，拖动自选区域 · Esc / 右键取消", snap.Dx(), snap.Dy())
+			hint = fmt.Sprintf(cp.SnapHintFmt, snap.Dx(), snap.Dy())
 		}
 		r := image.Rect(16, 16, min(s.image.Rect.Dx()-16, 650), 52)
 		roundPanel(dc, r, px(int(s.d.theme.Radius), uiScale(s.hwnd)), s.d.theme.Background, s.d.theme.Border)
@@ -779,9 +794,10 @@ func (s *selectionWindow) draw(dc uintptr) {
 		}
 	}
 	if s.busy {
+		cp := getShotUICopy(s.d.currentSettingsLang())
 		r := image.Rect(16, 60, min(s.image.Rect.Dx(), 400), 96)
 		roundPanel(dc, r, px(int(s.d.theme.Radius), uiScale(s.hwnd)), s.d.theme.Background, s.d.theme.Border)
-		text(dc, "正在处理图片…", r, rgbRef(s.d.theme.Text))
+		text(dc, cp.Processing, r, rgbRef(s.d.theme.Text))
 	}
 }
 
@@ -838,7 +854,11 @@ func (s *selectionWindow) output(kind string) {
 				}
 				s.busy = false
 				if err == nil {
+					showDialog := s.d.readPreferences().OCRShowDialog && s.d.textOut == nil
 					s.close()
+					if showDialog {
+						s.d.openOCRResultView(text)
+					}
 				} else {
 					s.d.report(s.hwnd, err)
 					invalidate(s.hwnd)

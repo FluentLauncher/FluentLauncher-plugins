@@ -31,8 +31,9 @@ Official plugins are distributed independently from FluentLauncher. Nothing is b
 
 | Plugin | Keywords | Highlights |
 | --- | --- | --- |
-| **English Dictionary & Vocab** (`official.english`) | `en`, `fy` | Bundled 80,000-word offline dictionary, 9-language translation & side-by-side comparison, reverse zh-to-en lookup, pluggable AI TTS & writing polish, global selection lookup, detached study window, and SM-2 flashcard / spelling review. |
-| **Screenshot & Pin** (`official.screenshot`) | `screenshot`, `record` | Region capture with compact annotation toolbar, manual-scroll stitching, MP4 (with audio) / GIF recording, OCR text extraction, pixel magnifier, themed menus, and on-screen pinning. No uploads or history. |
+| **English Dictionary & Vocab** (`official.english`) | `en`, `fy` | Bundled 80,000-word offline dictionary, desktop screen-selection floating translate popup, 9-language translation & comparison, Alibaba Bailian (Qwen-TTS) / ElevenLabs / MiniMax / OpenAI / Azure / FishAudio TTS with one-click presets, DPAPI-encrypted keys, CSV/TXT vocab import, and SM-2 flashcard / spelling review. |
+| **Screenshot & Pin** (`official.screenshot`) | `screenshot`, `record` | Region capture with highlighter & Gaussian blur annotations, offline OCR with editable result & one-click translation, custom save path/template & PNG/JPEG export, manual-scroll stitching, MP4 (with audio) / GIF recording, pixel magnifier, tri-lingual UI, and on-screen pinning. No uploads or history. |
+| **System Monitor** (`official.monitor`) | `mon`, `monitor` | Lightweight native Windows 11 floating & taskbar system monitor (CPU/RAM/multi-GPU/network/disk/battery), optional one-click WHQL-signed PawnIO temperature/power sensor setup, native dashboard view, live tri-lingual switching, and card/pill/sparkline styles. |
 | **Clipboard History** (`official.clipboard`) | `clip` | In-memory clipboard text history (up to 50 items, cleared on exit). Filter by keyword and press `Enter` to copy back immediately. |
 | **Dev Tools** (`official.devtools`) | `json`, `hash`, `color`, `b64`, `url` | Offline developer utilities: JSON formatting & validation, Base64/URL codecs, regex matching, hash digests, and color notation conversion. |
 | **Echo Example** (`official.echo`) | `echo` | Minimal reference plugin showing queries, actions, settings, and host notifications. |
@@ -49,6 +50,7 @@ Official plugins are distributed independently from FluentLauncher. Nothing is b
 Want to extend FluentLauncher for your own workflow?
 
 - **Lightweight Go SDK**: [`sdk/`](sdk/) (zero external dependencies, standard library only)
+- **Developer CLI**: [`tools/fl-plugin/`](tools/fl-plugin/) — `init`, `check`, `pack`, and `dev` commands
 - **Starter Template**: [`templates/go-plugin/`](templates/go-plugin/)
 - **Protocol & Host Capabilities**: [`docs/protocol.md`](docs/protocol.md) — declarative views, global shortcuts, settings, clipboard, notifications, and file dialogs.
 - **Security Note**: Plugins run as trusted local executables in isolated processes; process isolation is for stability, not a security sandbox.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"image"
 	"runtime"
+	"strings"
 	"time"
 	"unsafe"
 
@@ -110,14 +111,95 @@ func ocrBitmap(img *image.RGBA) (uintptr, error) {
 	return bitmap, nil
 }
 
-// ocrEngine prefers the user's languages and falls back to any installed one.
-func ocrEngine() (uintptr, error) {
+type ocrLanguageOption struct {
+	Tag         string
+	DisplayName string
+}
+
+// availableOCRLanguages returns all Windows OCR languages installed on this machine.
+func availableOCRLanguages() []ocrLanguageOption {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if combase.Load() != nil {
+		return nil
+	}
+	if hr := int32(call(combase, "RoInitialize", 1)); hr >= 0 {
+		defer call(combase, "RoUninitialize")
+	} else if uint32(hr) != 0x80010106 {
+		return nil
+	}
+	statics, err := activationFactory("Windows.Media.Ocr.OcrEngine", &iidOcrEngineStatics)
+	if err != nil {
+		return nil
+	}
+	defer comRelease(statics)
+	var languages uintptr
+	if hr := comCall(statics, 7, ptr(&languages)); hr < 0 || languages == 0 {
+		return nil
+	}
+	defer comRelease(languages)
+	var count uint32
+	if hr := comCall(languages, 7, ptr(&count)); hr < 0 || count == 0 {
+		return nil
+	}
+	out := make([]ocrLanguageOption, 0, count)
+	for i := uint32(0); i < count; i++ {
+		var lang uintptr
+		if comCall(languages, 6, i, ptr(&lang)) < 0 || lang == 0 {
+			continue
+		}
+		var tagH, nameH uintptr
+		comCall(lang, 6, ptr(&tagH))
+		comCall(lang, 7, ptr(&nameH))
+		tag := strings.TrimSpace(hstringText(tagH))
+		name := strings.TrimSpace(hstringText(nameH))
+		comRelease(lang)
+		if tag == "" {
+			continue
+		}
+		if name == "" {
+			name = tag
+		}
+		out = append(out, ocrLanguageOption{Tag: tag, DisplayName: name})
+	}
+	return out
+}
+
+// ocrEngine creates an OcrEngine for langTag if specified and installed,
+// otherwise prefers the user's profile languages and falls back to any installed one.
+func ocrEngine(langTag string) (uintptr, error) {
 	statics, err := activationFactory("Windows.Media.Ocr.OcrEngine", &iidOcrEngineStatics)
 	if err != nil {
 		return 0, err
 	}
 	defer comRelease(statics)
 	var engine, languages, language uintptr
+	langTag = strings.TrimSpace(langTag)
+	if langTag != "" {
+		if hr := comCall(statics, 7, ptr(&languages)); hr >= 0 && languages != 0 {
+			var count uint32
+			comCall(languages, 7, ptr(&count))
+			for i := uint32(0); i < count; i++ {
+				var cand uintptr
+				if comCall(languages, 6, i, ptr(&cand)) < 0 || cand == 0 {
+					continue
+				}
+				var tagH uintptr
+				comCall(cand, 6, ptr(&tagH))
+				tag := strings.TrimSpace(hstringText(tagH))
+				if strings.EqualFold(tag, langTag) {
+					if hr := comCall(statics, 9, cand, ptr(&engine)); hr >= 0 && engine != 0 {
+						comRelease(cand)
+						comRelease(languages)
+						return engine, nil
+					}
+				}
+				comRelease(cand)
+			}
+			comRelease(languages)
+			languages = 0
+		}
+	}
 	// A missing language pack is a success with a null engine.
 	if hr := comCall(statics, 10, ptr(&engine)); hr >= 0 && engine != 0 {
 		return engine, nil
@@ -177,9 +259,14 @@ func awaitAsync(operation uintptr) (uintptr, error) {
 }
 
 // recognizeText runs the recognizer that ships with Windows on the calling
-// goroutine. It must not be called on the GUI thread: it blocks, and that
-// thread is a single-threaded apartment.
+// goroutine using the default user profile language.
 func recognizeText(img *image.RGBA) (string, error) {
+	return recognizeTextWithLang(img, "")
+}
+
+// recognizeTextWithLang runs Windows OCR with an optional BCP-47 language tag.
+// It must not be called on the GUI thread: it blocks, and that thread is an STA.
+func recognizeTextWithLang(img *image.RGBA, langTag string) (string, error) {
 	if img.Rect.Dx() < 8 || img.Rect.Dy() < 8 {
 		return "", errors.New("选区太小，无法识别文字")
 	}
@@ -202,7 +289,7 @@ func recognizeText(img *image.RGBA) (string, error) {
 	} else if uint32(hr) != 0x80010106 {
 		return "", hresult("无法使用系统文字识别", hr)
 	}
-	engine, err := ocrEngine()
+	engine, err := ocrEngine(langTag)
 	if err != nil {
 		return "", err
 	}

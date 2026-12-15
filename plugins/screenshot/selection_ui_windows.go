@@ -11,9 +11,9 @@ type captureTool struct{ id, label, hint string }
 
 var captureTools = []captureTool{
 	{"rect", "矩形", "R"}, {"ellipse", "椭圆", "E"}, {"line", "直线", "D"}, {"arrow", "箭头", "A"},
-	{"pen", "画笔", "B"}, {"mosaic", "马赛克", "M"}, {"text", "文字", "T"},
+	{"pen", "画笔", "B"}, {"highlighter", "荧光笔", "H"}, {"mosaic", "马赛克", "M"}, {"blur", "高斯模糊", "U"}, {"text", "文字", "T"},
 	{"undo", "撤销", "Ctrl+Z"}, {"redo", "重做", "Ctrl+Y"},
-	{"scroll", "滚动截图", "L"}, {"record", "录制", "V"}, {"ocr", "识别文字并复制", "O"}, {"pin", "原地贴图", "P"}, {"save", "保存", "Ctrl+S"},
+	{"scroll", "滚动截图", "L"}, {"record", "录制", "V"}, {"ocr", "识别文字", "O"}, {"pin", "原地贴图", "P"}, {"save", "保存", "Ctrl+S"},
 	{"close", "取消", "Esc"}, {"check", "完成", "Enter"},
 }
 
@@ -240,11 +240,12 @@ func (s *selectionWindow) paintToolbarOn(dc uintptr, surf *pixelSurface) {
 				line(dc, image.Pt(r.Min.X+5, (r.Min.Y+r.Max.Y)/2), image.Pt(r.Max.X-5, (r.Min.Y+r.Max.Y)/2), t.Text, wv)
 			}
 		}
-		hintText := "点标注调整 · Shift 对齐"
+		cp := getShotUICopy(s.d.currentSettingsLang())
+		hintText := cp.HintAdjust
 		if s.eyedropper {
-			hintText = "单击取色 · Esc 退出"
+			hintText = cp.HintEyedrop
 		} else if s.selectedMark >= 0 {
-			hintText = "拖动调整 · Del 删除"
+			hintText = cp.HintSelected
 		}
 		lastOpt := opts[len(opts)-1]
 		if bar.Max.X-lastOpt.Max.X >= px(60, scale) {
@@ -254,11 +255,11 @@ func (s *selectionWindow) paintToolbarOn(dc uintptr, surf *pixelSurface) {
 			secondaryBtn = opts[hit]
 			switch {
 			case hit == customIdx:
-				secondaryHint = "自定义颜色 · 取色板 / Hex"
+				secondaryHint = cp.HintColorPick
 			case hit == eyeIdx:
-				secondaryHint = "屏幕吸管取色"
+				secondaryHint = cp.HintScreenEye
 			case hit > eyeIdx:
-				secondaryHint = fmt.Sprintf("粗细 %d px · [ / ] 微调", strokeWidths[hit-eyeIdx-1])
+				secondaryHint = fmt.Sprintf(cp.HintStrokeFmt, strokeWidths[hit-eyeIdx-1])
 			}
 		}
 	}
@@ -267,7 +268,12 @@ func (s *selectionWindow) paintToolbarOn(dc uintptr, surf *pixelSurface) {
 		hintIndex = s.toolbarFocus
 	}
 	if hintIndex >= 0 {
-		hint := captureTools[hintIndex].label + " · " + captureTools[hintIndex].hint
+		cp := getShotUICopy(s.d.currentSettingsLang())
+		label := captureTools[hintIndex].label
+		if loc, ok := cp.Tools[captureTools[hintIndex].id]; ok && loc != "" {
+			label = loc
+		}
+		hint := label + " · " + captureTools[hintIndex].hint
 		button := buttons[hintIndex]
 		monitor := currentMonitor(button.Min.Add(button.Size().Div(2)).Add(s.desktopBounds.Min)).Sub(s.desktopBounds.Min).Intersect(s.image.Bounds())
 		if monitor.Empty() {
@@ -289,7 +295,7 @@ func (s *selectionWindow) activateTool(index int) {
 	s.eyedropper = false
 	id := captureTools[index].id
 	switch id {
-	case "rect", "ellipse", "line", "arrow", "pen", "mosaic", "text":
+	case "rect", "ellipse", "line", "arrow", "pen", "highlighter", "mosaic", "blur", "text":
 		if s.tool == id {
 			s.tool = ""
 			s.selectedMark = -1

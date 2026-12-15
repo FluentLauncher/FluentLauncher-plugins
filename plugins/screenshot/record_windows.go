@@ -225,7 +225,7 @@ func (w *recordWindow) start() {
 	dir := w.d.recordDir
 	if dir == "" {
 		var err error
-		if dir, err = recordingDirectory(); err != nil {
+		if dir, err = resolveSaveDir(w.d.readPreferences().RecordSaveDir, recordingDirectory); err != nil {
 			w.close(true)
 			w.d.report(w.d.controller, err)
 			return

@@ -1,9 +1,10 @@
 {
   "id": "official.english",
   "name": "英语查词与生词本",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "protocolVersion": 1,
   "settingsView": "settings",
+  "backgroundStartup": true,
   "executable": "english.exe",
   "keywords": [
     "en",
@@ -12,19 +13,22 @@
   "permissions": [
     "network"
   ],
-  "description": "离线极速查词、9语种互译与对比、在线汉英反查、可扩展 AI 语音与多语种发音、AI 词根助记与多风格润色、全局划词即译及 SM-2 闪卡/拼写复习。",
+  "description": "离线极速查词、9语种互译与对比、在线汉英反查、支持阿里云百炼/OpenAI/ElevenLabs/MiniMax/Azure/FishAudio 等多引擎 TTS 与 AI 助记润色、桌面屏幕划词即译浮窗及 SM-2 闪卡/拼写复习。",
   "icon": "assets/icon.png",
   "author": "FluentLauncher",
   "homepage": "https://github.com/FluentLauncher/FluentLauncher-plugins",
-  "usage": "输入 en 查词或复习，输入 fy 或 fy >ja 多语种翻译；可在快捷键页绑定「划词查词与翻译」和「打开英语学习独立窗口」；配置 OpenAI 兼容或 Azure/FishAudio 接口后解锁 AI 语音、词根助记与多风格润色。",
+  "usage": "输入 en 查词或复习，输入 fy 或 fy >ja 多语种翻译；选中屏幕文本点击「译」浮标或按「划词查词与翻译」快捷键即可就地弹出翻译浮窗；在设置中一键选用阿里云百炼/OpenAI/ElevenLabs/MiniMax 等 TTS 与 AI 引擎。",
   "hostServices": [
     "ui.notify",
     "settings.get",
     "settings.set",
+    "secrets.get",
+    "secrets.set",
     "clipboard.readText",
     "clipboard.writeText",
     "context.selection",
     "launcher.show",
+    "dialogs.open",
     "dialogs.save",
     "shell.open",
     "shell.reveal",
@@ -85,6 +89,22 @@
       "default": 15
     },
     {
+      "id": "enableScreenSelection",
+      "group": "通用与学习",
+      "title": "启用屏幕划词翻译",
+      "description": "在任意窗口拖选或双击文字后显示轻量「译」浮标，点击就地弹出翻译浮窗",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "selectionAutoPopup",
+      "group": "通用与学习",
+      "title": "划词松手直接弹出译窗",
+      "description": "跳过「译」浮标，鼠标选词后直接抓取并弹出翻译浮窗",
+      "type": "bool",
+      "default": false
+    },
+    {
       "id": "translateProvider",
       "group": "线上翻译",
       "title": "线上翻译服务",
@@ -130,11 +150,14 @@
       "id": "ttsProvider",
       "group": "语音朗读 (TTS)",
       "title": "语音朗读引擎 (TTS)",
-      "description": "默认 auto 免费；可切换 openai_compat (OpenAI/硅基流动/本地 Kokoro)、azure_tts、fish_audio 或 system 离线",
+      "description": "默认 auto 免费；支持阿里云百炼 (dashscope)、OpenAI 兼容、ElevenLabs、MiniMax、Azure Neural、FishAudio 或系统离线",
       "type": "choice",
       "options": [
         "auto",
+        "dashscope",
         "openai_compat",
+        "elevenlabs",
+        "minimax",
         "azure_tts",
         "fish_audio",
         "system"

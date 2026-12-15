@@ -30,12 +30,16 @@ const (
 	menuCmdToggleClick      = 1009
 	menuCmdToggleFS         = 1010
 	menuCmdHideAll          = 1011
+	menuCmdOpenTaskMgr      = 1012
+	menuCmdOpenSettings     = 1013
 )
 
 type desktopCallbacks struct {
 	onSettingToggle func(key string, value any)
 	onSettingsBatch func(updates map[string]any)
 	onOpenDashboard func()
+	onOpenSettings  func()
+	onOpenTaskMgr   func()
 	onSampleTick    func(snap Snapshot)
 }
 
@@ -712,7 +716,9 @@ func (d *desktopUI) showContextMenu(hwnd uintptr) {
 		call(user32Mod, "AppendMenuW", menu, mfSeparator, 0, 0)
 	}
 
-	appendItem(menuCmdOpenDashboard, str.MenuTaskMgr, false)
+	appendItem(menuCmdOpenDashboard, str.MenuDashboard, false)
+	appendItem(menuCmdOpenSettings, str.MenuSettings, false)
+	appendItem(menuCmdOpenTaskMgr, str.MenuTaskMgr, false)
 	appendSep()
 	appendItem(menuCmdStyleCard, str.MenuStyleCard, d.cfg.FloatStyle == StyleCard)
 	appendItem(menuCmdStyleCompact, str.MenuStyleCompact, d.cfg.FloatStyle == StyleCompact)
@@ -748,6 +754,14 @@ func (d *desktopUI) showContextMenu(hwnd uintptr) {
 	case menuCmdOpenDashboard:
 		if d.cb.onOpenDashboard != nil {
 			go d.cb.onOpenDashboard()
+		}
+	case menuCmdOpenSettings:
+		if d.cb.onOpenSettings != nil {
+			go d.cb.onOpenSettings()
+		}
+	case menuCmdOpenTaskMgr:
+		if d.cb.onOpenTaskMgr != nil {
+			go d.cb.onOpenTaskMgr()
 		}
 	case menuCmdStyleCard:
 		d.cfg.FloatStyle = StyleCard

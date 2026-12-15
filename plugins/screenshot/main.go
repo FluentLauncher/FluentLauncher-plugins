@@ -42,14 +42,24 @@ func (h handler) Query(ctx context.Context, q pluginsdk.Query) ([]pluginsdk.Resu
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	lang := langZhHans
+	if h.desktop != nil {
+		lang = h.desktop.currentSettingsLang()
+	}
+	cp := getShotUICopy(lang)
 	filter := strings.ToLower(strings.TrimSpace(q.Text))
 	var result []pluginsdk.Result
 	for _, entry := range entries {
-		if filter != "" && !strings.Contains(strings.ToLower(entry.title+" "+entry.id+" "+entry.subtitle), filter) {
+		title, subtitle := entry.title, entry.subtitle
+		if loc, ok := cp.Entries[entry.id]; ok {
+			title, subtitle = loc[0], loc[1]
+		}
+		haystack := strings.ToLower(title + " " + entry.title + " " + entry.id + " " + subtitle)
+		if filter != "" && !strings.Contains(haystack, filter) {
 			continue
 		}
-		result = append(result, pluginsdk.Result{ID: entry.id, Title: entry.title, Subtitle: entry.subtitle,
-			Actions: []pluginsdk.Action{{ID: entry.id, Title: entry.title, Kind: pluginsdk.KindInvoke}}})
+		result = append(result, pluginsdk.Result{ID: entry.id, Title: title, Subtitle: subtitle,
+			Actions: []pluginsdk.Action{{ID: entry.id, Title: title, Kind: pluginsdk.KindInvoke}}})
 	}
 	if q.MaxResults > 0 && len(result) > q.MaxResults {
 		result = result[:q.MaxResults]

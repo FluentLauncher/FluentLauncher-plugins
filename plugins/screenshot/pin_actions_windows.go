@@ -8,6 +8,7 @@ import (
 )
 
 func (p *pinWindow) menuItems() []menuItem {
+	cp := getShotUICopy(p.d.currentSettingsLang())
 	var opacity, sizes []menuItem
 	for _, percent := range []int{100, 90, 75, 50, 25, 10} {
 		opacity = append(opacity, menuItem{ID: 100 + percent, Label: fmt.Sprintf("%d%%", percent), Checked: p.state.Opacity == percent})
@@ -16,27 +17,27 @@ func (p *pinWindow) menuItems() []menuItem {
 		sizes = append(sizes, menuItem{ID: 200 + percent, Label: fmt.Sprintf("%d%%", percent), Checked: p.state.Bounds.Dx()*100/p.state.naturalSize().X == percent, Disabled: p.state.Locked})
 	}
 	return []menuItem{
-		{Label: "图片操作", Icon: "file", Children: []menuItem{{ID: 1, Label: "复制图片", Icon: "copy", Hint: "Ctrl+C"}, {ID: 2, Label: "另存为…", Icon: "save", Hint: "Ctrl+S"}, {ID: 12, Label: "作为文件打开", Icon: "file"}}},
+		{Label: cp.PinMenuImageOps, Icon: "file", Children: []menuItem{{ID: 1, Label: cp.PinMenuCopy, Icon: "copy", Hint: "Ctrl+C"}, {ID: 2, Label: cp.PinMenuSaveAs, Icon: "save", Hint: "Ctrl+S"}, {ID: 12, Label: cp.PinMenuOpenFile, Icon: "file"}}},
 		{},
-		{ID: 9, Label: "置顶", Icon: "pin", Checked: p.state.Topmost},
-		{ID: 10, Label: "在任务栏显示", Icon: "taskbar", Checked: p.state.Taskbar},
-		{ID: 3, Label: "显示阴影", Icon: "shadow", Checked: p.state.Shadow},
-		{ID: 4, Label: "锁定位置", Icon: "pin", Checked: p.state.Locked},
+		{ID: 9, Label: cp.PinMenuTopmost, Icon: "pin", Checked: p.state.Topmost},
+		{ID: 10, Label: cp.PinMenuTaskbar, Icon: "taskbar", Checked: p.state.Taskbar},
+		{ID: 3, Label: cp.PinMenuShadow, Icon: "shadow", Checked: p.state.Shadow},
+		{ID: 4, Label: cp.PinMenuLock, Icon: "pin", Checked: p.state.Locked},
 		{},
-		{ID: 11, Label: "重置", Icon: "reset"},
-		{Label: "不透明度", Icon: "opacity", Children: opacity},
-		{Label: "大小", Icon: "size", Children: append(sizes, menuItem{}, menuItem{ID: 5, Label: "恢复原始大小", Disabled: p.state.Locked}, menuItem{ID: 6, Label: "回到原始位置", Disabled: p.state.Locked})},
+		{ID: 11, Label: cp.PinMenuReset, Icon: "reset"},
+		{Label: cp.PinMenuOpacity, Icon: "opacity", Children: opacity},
+		{Label: cp.PinMenuSize, Icon: "size", Children: append(sizes, menuItem{}, menuItem{ID: 5, Label: cp.PinMenuOrigSize, Disabled: p.state.Locked}, menuItem{ID: 6, Label: cp.PinMenuOrigPos, Disabled: p.state.Locked})},
 		{},
-		{Label: "旋转", Icon: "rotate", Disabled: p.state.Locked, Children: []menuItem{{ID: 31, Label: "顺时针 90°"}, {ID: 32, Label: "逆时针 90°"}, {ID: 33, Label: "旋转 180°"}}},
-		{Label: "镜像", Icon: "mirror", Disabled: p.state.Locked, Children: []menuItem{{ID: 41, Label: "水平镜像", Checked: p.state.MirrorX}, {ID: 42, Label: "垂直镜像", Checked: p.state.MirrorY}}},
+		{Label: cp.PinMenuRotate, Icon: "rotate", Disabled: p.state.Locked, Children: []menuItem{{ID: 31, Label: cp.PinMenuRotCW}, {ID: 32, Label: cp.PinMenuRotCCW}, {ID: 33, Label: cp.PinMenuRot180}}},
+		{Label: cp.PinMenuMirror, Icon: "mirror", Disabled: p.state.Locked, Children: []menuItem{{ID: 41, Label: cp.PinMenuMirrorH, Checked: p.state.MirrorX}, {ID: 42, Label: cp.PinMenuMirrorV, Checked: p.state.MirrorY}}},
 		{},
-		{ID: 1, Label: "复制图片", Icon: "copy", Hint: "Ctrl+C"},
-		{ID: 2, Label: "另存为…", Icon: "save", Hint: "Ctrl+S"},
-		{ID: 12, Label: "作为文件打开", Icon: "file"},
+		{ID: 1, Label: cp.PinMenuCopy, Icon: "copy", Hint: "Ctrl+C"},
+		{ID: 2, Label: cp.PinMenuSaveAs, Icon: "save", Hint: "Ctrl+S"},
+		{ID: 12, Label: cp.PinMenuOpenFile, Icon: "file"},
 		{},
-		{ID: 13, Label: "操作提示", Icon: "info"},
-		{ID: 7, Label: "隐藏当前贴图", Icon: "hide"},
-		{ID: 8, Label: "关闭", Icon: "close", Hint: "Esc", Danger: true},
+		{ID: 13, Label: cp.PinMenuHelp, Icon: "info"},
+		{ID: 7, Label: cp.PinMenuHide, Icon: "hide"},
+		{ID: 8, Label: cp.PinMenuClose, Icon: "close", Hint: "Esc", Danger: true},
 	}
 }
 
@@ -77,13 +78,11 @@ func (p *pinWindow) transform(update func(*pinState)) {
 
 func posForHelp(p *pinWindow) image.Point { return p.state.Bounds.Min.Add(image.Pt(20, 20)) }
 func (p *pinWindow) help(pos image.Point) {
-	p.d.showMenu(p.hwnd, pos, []menuItem{
-		{Label: "方向键：移动 1 像素", Disabled: true},
-		{Label: "Shift＋方向键：移动 10 像素", Disabled: true},
-		{Label: "拖动移动，滚轮缩放", Disabled: true},
-		{Label: "Ctrl 拖动：拖出 PNG 文件", Disabled: true},
-		{Label: "Ctrl+C 复制，Ctrl+S 另存为", Disabled: true},
-		{Label: "Esc 关闭当前贴图", Disabled: true},
-		{}, {ID: 1, Label: "知道了", Icon: "check"},
-	}, func(int) {})
+	cp := getShotUICopy(p.d.currentSettingsLang())
+	items := make([]menuItem, 0, len(cp.PinHelpLines)+2)
+	for _, line := range cp.PinHelpLines {
+		items = append(items, menuItem{Label: line, Disabled: true})
+	}
+	items = append(items, menuItem{}, menuItem{ID: 1, Label: cp.PinHelpGotIt, Icon: "check"})
+	p.d.showMenu(p.hwnd, pos, items, func(int) {})
 }

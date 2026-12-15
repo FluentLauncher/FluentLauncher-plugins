@@ -44,6 +44,7 @@ type cachedResultMeta struct {
 type englishPlugin struct {
 	mu           sync.RWMutex
 	host         pluginsdk.Host
+	locale       string
 	cfg          Config
 	cfgLoaded    bool
 	dataDir      string
@@ -59,6 +60,7 @@ type englishPlugin struct {
 	store     *vocab.Store
 	state     *userStateStore
 	player    *audio.Player
+	selPopup  *screenSelectionController
 
 	// Optional hooks for tests to override translator / AI client creation.
 	translatorFactory func(cfg Config) (translate.Translator, error)
@@ -106,8 +108,231 @@ func newEnglishPlugin() *englishPlugin {
 	return p
 }
 
+// StartScreenSelection starts the native Windows screen-selection badge and
+// translation popup controller. Called only in main() so unit tests stay headless.
+func (p *englishPlugin) StartScreenSelection() {
+	ctrl := newScreenSelectionController(selectionCallbacks{
+		onLookup:   p.lookupForSelectionPopup,
+		onSpeak:    func(text, lang string) { _ = p.speakAudio(audio.SpeakRequest{Text: text, Lang: lang}) },
+		onCopy:     func(text string) {
+			if host := p.currentHost(); host != nil && host.Supports("clipboard.writeText", 1) {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				_ = pluginsdk.WriteClipboardText(ctx, host, text)
+			}
+		},
+		onSave:     p.saveSelectionToVocab,
+		onOpenFull: p.openFullWindowForSelection,
+	})
+	p.mu.Lock()
+	p.selPopup = ctrl
+	cfg := p.cfg
+	loc := p.locale
+	p.mu.Unlock()
+	if loc != "" {
+		ctrl.SetLang(parseSettingsLocale(loc))
+	}
+	ctrl.SetConfig(cfg.EnableScreenSelection, cfg.SelectionAutoPopup)
+}
+
+func (p *englishPlugin) syncScreenSelection(cfg Config) {
+	p.mu.RLock()
+	ctrl := p.selPopup
+	p.mu.RUnlock()
+	if ctrl != nil {
+		ctrl.SetConfig(cfg.EnableScreenSelection, cfg.SelectionAutoPopup)
+	}
+}
+
+// SetTheme implements pluginsdk.ThemeHandler to sync launcher palette with native selection popups.
+func (p *englishPlugin) SetTheme(_ context.Context, theme pluginsdk.Theme) error {
+	p.mu.RLock()
+	ctrl := p.selPopup
+	p.mu.RUnlock()
+	if ctrl != nil {
+		ctrl.SetTheme(theme)
+	}
+	return nil
+}
+
+// LocaleChanged implements pluginsdk.LocaleHandler to refresh UI strings live when launcher language changes.
+func (p *englishPlugin) LocaleChanged(_ context.Context, locale string) error {
+	p.mu.Lock()
+	p.locale = strings.TrimSpace(locale)
+	ctrl := p.selPopup
+	p.mu.Unlock()
+	if ctrl != nil {
+		ctrl.SetLang(parseSettingsLocale(locale))
+	}
+	p.settingsViewsMu.Lock()
+	sessions := make([]*settingsViewSession, 0, len(p.settingsViews))
+	for _, s := range p.settingsViews {
+		sessions = append(sessions, s)
+	}
+	p.settingsViewsMu.Unlock()
+	for _, s := range sessions {
+		go p.pushSettingsView(s)
+	}
+	return nil
+}
+
+// HasActivity implements pluginsdk.ActivityHandler so screen selection stays alive
+// in the background while enabled or while any popup/workspace view is open.
+func (p *englishPlugin) HasActivity(context.Context) (bool, error) {
+	p.mu.RLock()
+	ctrl := p.selPopup
+	p.mu.RUnlock()
+	if ctrl != nil && ctrl.HasActiveWindow() {
+		return true, nil
+	}
+	p.viewsMu.Lock()
+	hasViews := len(p.views) > 0
+	p.viewsMu.Unlock()
+	return hasViews, nil
+}
+
+func (p *englishPlugin) lookupForSelectionPopup(text string, update func(selectionLookupResult)) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cfg := p.currentConfig(ctx)
+	from, to := translate.DetectDirection(text)
+	isWord := translate.IsSingleWord(text)
+	saved := p.store.Contains(vocab.CanonicalID(text, !isWord))
+
+	res := selectionLookupResult{
+		Original: text,
+		Lang:     from,
+		Saved:    saved,
+	}
+
+	// Instant local dictionary hit for English words.
+	if isWord {
+		if ld := p.currentLocalDict(); ld.Wait(ctx) == nil {
+			lookup := ld.Lookup(text)
+			entry := lookup.Exact
+			if entry == nil {
+				entry = lookup.Lemma
+			}
+			if entry != nil {
+				res.Phonetic = entry.Phonetic
+				res.Translation = entry.Translation
+				res.Source = "离线词库"
+				if p.currentSettingsLang() == langEn {
+					res.Source = "Offline Dictionary"
+				}
+				update(res)
+				if cfg.TranslateProvider == "off" {
+					return
+				}
+			}
+		}
+	}
+
+	// Online / AI translation enrichment.
+	if cfg.TranslateProvider == "off" {
+		if res.Translation == "" {
+			res.Error = "已关闭线上翻译且离线词库未收录"
+			if p.currentSettingsLang() == langEn {
+				res.Error = "Online translation is off and word not found offline"
+			}
+		}
+		update(res)
+		return
+	}
+	tr, err := p.buildTranslator(cfg)
+	if err != nil {
+		if res.Translation == "" {
+			res.Error = err.Error()
+		}
+		update(res)
+		return
+	}
+	rich, err := tr.Translate(ctx, translate.Request{Text: text, From: from, To: to})
+	if err != nil {
+		if res.Translation == "" {
+			res.Error = err.Error()
+		}
+		update(res)
+		return
+	}
+	if rich != nil && strings.TrimSpace(rich.Translation) != "" {
+		if res.Translation == "" || !isWord {
+			res.Translation = strings.TrimSpace(rich.Translation)
+			res.Source = rich.Source
+		}
+		if res.Phonetic == "" {
+			if rich.PhoneticUS != "" {
+				res.Phonetic = rich.PhoneticUS
+			} else if rich.PhoneticUK != "" {
+				res.Phonetic = rich.PhoneticUK
+			}
+		}
+	}
+	update(res)
+}
+
+func (p *englishPlugin) saveSelectionToVocab(res selectionLookupResult) bool {
+	isSentence := !translate.IsSingleWord(res.Original)
+	item := vocab.Item{
+		Word:        res.Original,
+		IsSentence:  isSentence,
+		Phonetic:    res.Phonetic,
+		Translation: res.Translation,
+	}
+	_, _, err := p.store.Save(item)
+	return err == nil
+}
+
+func (p *englishPlugin) openFullWindowForSelection(text string) {
+	host := p.currentHost()
+	if host == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if host.Supports("view.open", 1) {
+		if translate.IsSingleWord(text) {
+			_ = pluginsdk.OpenHostView(ctx, host, viewTabDict, map[string]string{"word": text}, true)
+		} else {
+			_ = pluginsdk.OpenHostView(ctx, host, viewTabTranslate, map[string]string{"text": text}, true)
+		}
+		return
+	}
+	if translate.IsSingleWord(text) {
+		_ = pluginsdk.ShowQuery(ctx, host, "en "+text)
+	} else {
+		_ = pluginsdk.ShowQuery(ctx, host, "fy "+text)
+	}
+}
+
+func (p *englishPlugin) enrichVocabWord(word string) (phonetic, translation, fullDef string, tags []string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	ld := p.currentLocalDict()
+	if ld == nil || ld.Wait(ctx) != nil {
+		return "", "", "", nil
+	}
+	res := ld.Lookup(word)
+	entry := res.Exact
+	if entry == nil {
+		entry = res.Lemma
+	}
+	if entry == nil {
+		return "", "", "", nil
+	}
+	return entry.Phonetic, entry.Translation, entry.Translation, entry.Tags
+}
+
 // Close cancels background view tasks and flushes pending async cache and user state writes.
 func (p *englishPlugin) Close() {
+	p.mu.Lock()
+	ctrl := p.selPopup
+	p.selPopup = nil
+	p.mu.Unlock()
+	if ctrl != nil {
+		ctrl.Close()
+	}
+
 	p.viewsMu.Lock()
 	for _, s := range p.views {
 		s.mu.Lock()
@@ -131,12 +356,14 @@ func (p *englishPlugin) SetHost(host pluginsdk.Host) {
 	p.mu.Lock()
 	p.host = host
 	p.cfgLoaded = false
-	var dataDir, cacheDir string
+	var dataDir, cacheDir, locale string
 	if host != nil {
 		hc := host.Configuration()
 		dataDir = strings.TrimSpace(hc.DataDir)
 		cacheDir = strings.TrimSpace(hc.CacheDir)
+		locale = strings.TrimSpace(hc.Locale)
 	}
+	p.locale = ""
 	if dataDir != "" {
 		p.dataDir = dataDir
 	}
@@ -145,7 +372,19 @@ func (p *englishPlugin) SetHost(host pluginsdk.Host) {
 	}
 	dd := p.dataDir
 	cd := p.cacheDir
+	ctrl := p.selPopup
 	p.mu.Unlock()
+	if ctrl != nil && locale != "" {
+		ctrl.SetLang(parseSettingsLocale(locale))
+	}
+	if host != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			cfg := p.currentConfig(ctx)
+			p.syncScreenSelection(cfg)
+		}()
+	}
 
 	if dd != "" {
 		if err := p.store.SetDataDir(dd); err != nil {
@@ -182,6 +421,7 @@ func (p *englishPlugin) SettingsChanged(ctx context.Context) error {
 	if p.player != nil {
 		p.player.Configure(cfg.TTSConfig())
 	}
+	p.syncScreenSelection(cfg)
 	return nil
 }
 
@@ -209,6 +449,7 @@ func (p *englishPlugin) currentConfig(ctx context.Context) Config {
 	if p.player != nil {
 		p.player.Configure(fresh.TTSConfig())
 	}
+	p.syncScreenSelection(fresh)
 	return fresh
 }
 
@@ -895,6 +1136,13 @@ func (p *englishPlugin) ExecuteCommand(ctx context.Context, req pluginsdk.Execut
 		cleaned := normalizeClipboardText(raw)
 		if cleaned == "" {
 			p.notify(ctx, "info", "未检测到选中文本", "请先在窗口中拖选英文单词或句子，再按划词快捷键。", "english-sel")
+			return nil
+		}
+		p.mu.RLock()
+		ctrl := p.selPopup
+		p.mu.RUnlock()
+		if ctrl != nil {
+			ctrl.ShowForText(cleaned, 0, 0, false)
 			return nil
 		}
 		if host.Supports("view.open", 1) {

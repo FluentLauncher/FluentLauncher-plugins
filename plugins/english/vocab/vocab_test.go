@@ -3,6 +3,7 @@ package vocab
 import (
 	"bytes"
 	"encoding/csv"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -151,5 +152,52 @@ func TestStoreAtomicPersistenceAndExport(t *testing.T) {
 	exportPath := filepath.Join(dir, "exports", "vocab.csv")
 	if err := WriteExportFile(exportPath, "csv", reloaded.All()); err != nil {
 		t.Fatalf("WriteExportFile: %v", err)
+	}
+}
+
+func TestImportCSVAndTextWithEnrichment(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+
+	// 1. ExportCSV round-trip + simple CSV with UTF-8 BOM.
+	csvPath := filepath.Join(dir, "words.csv")
+	csvContent := "\ufeffword,translation,tags,note\nserendipity,意外发现的好事,IELTS GRE,favorite word\nresilient,有韧性的,CET6,\n"
+	if err := os.WriteFile(csvPath, []byte(csvContent), 0o600); err != nil {
+		t.Fatalf("write csv: %v", err)
+	}
+	added, updated, err := ImportFile(store, csvPath, nil)
+	if err != nil {
+		t.Fatalf("ImportFile csv: %v", err)
+	}
+	if added != 2 || updated != 0 {
+		t.Fatalf("expected added=2 updated=0, got added=%d updated=%d", added, updated)
+	}
+	got, ok := store.Get("serendipity")
+	if !ok || got.Translation != "意外发现的好事" || got.Note != "favorite word" || len(got.Tags) != 2 {
+		t.Fatalf("unexpected imported csv item: %+v", got)
+	}
+
+	// 2. Plain text import with local dictionary enrichment + duplicate update.
+	txtPath := filepath.Join(dir, "list.txt")
+	txtContent := "# comment line\nserendipity\nephemeral\t短暂的\nubiquitous\n"
+	if err := os.WriteFile(txtPath, []byte(txtContent), 0o600); err != nil {
+		t.Fatalf("write txt: %v", err)
+	}
+	enrich := func(word string) (string, string, string, []string) {
+		if word == "ubiquitous" {
+			return "juːˈbɪkwɪtəs", "adj. 无处不在的", "adj. 无处不在的", []string{"GRE"}
+		}
+		return "", "", "", nil
+	}
+	added, updated, err = ImportFile(store, txtPath, enrich)
+	if err != nil {
+		t.Fatalf("ImportFile txt: %v", err)
+	}
+	if added != 2 || updated != 1 {
+		t.Fatalf("expected added=2 updated=1, got added=%d updated=%d", added, updated)
+	}
+	ub, ok := store.Get("ubiquitous")
+	if !ok || ub.Phonetic != "juːˈbɪkwɪtəs" || ub.Translation != "adj. 无处不在的" {
+		t.Fatalf("expected enriched ubiquitous, got %+v", ub)
 	}
 }

@@ -53,7 +53,7 @@ func (d *desktop) recognize(img *image.RGBA) (string, error) {
 	if d.ocr != nil {
 		return d.ocr(img)
 	}
-	return recognizeText(img)
+	return recognizeTextWithLang(img, d.readPreferences().OCRLanguage)
 }
 
 func (d *desktop) writeText(text string) error {
@@ -265,13 +265,18 @@ func (d *desktop) command(id string) {
 			d.recording.stop()
 		}
 	case "folder", "record-folder":
+		prefs := d.readPreferences()
 		d.active.Add(1)
 		go func() {
-			locate := screenshotDirectory
+			var (
+				dir string
+				err error
+			)
 			if id == "record-folder" {
-				locate = recordingDirectory
+				dir, err = resolveSaveDir(prefs.RecordSaveDir, recordingDirectory)
+			} else {
+				dir, err = resolveSaveDir(prefs.SaveDir, screenshotDirectory)
 			}
-			dir, err := locate()
 			if err == nil {
 				err = os.MkdirAll(dir, 0755)
 			}
@@ -361,17 +366,19 @@ func (d *desktop) startCapture(id string, waitSurface bool) {
 }
 
 func (d *desktop) outputImage(img *image.RGBA, bounds image.Rectangle, quickSave bool, complete func(error)) {
+	prefs := d.readPreferences()
 	d.active.Add(1)
 	go func() {
 		var err error
 		if quickSave {
 			var dir string
-			dir, err = screenshotDirectory()
+			dir, err = resolveSaveDir(prefs.SaveDir, screenshotDirectory)
 			if err == nil {
 				err = os.MkdirAll(dir, 0755)
 			}
 			if err == nil {
-				err = savePNG(filepath.Join(dir, screenshotName(time.Now())), img, true)
+				name := formatScreenshotFilename(prefs.FilenameTemplate, prefs.ImageFormat, time.Now())
+				err = saveImage(filepath.Join(dir, name), img, prefs.ImageFormat, prefs.JPEGQuality, true)
 			}
 		} else {
 			err = copyImage(d.controller, img)
@@ -388,26 +395,28 @@ func crop(img *image.RGBA, r image.Rectangle) *image.RGBA {
 }
 
 func (d *desktop) saveAs(owner uintptr, img *image.RGBA, complete func(error, bool)) {
-	path, err := chooseSavePath(owner)
+	prefs := d.readPreferences()
+	path, err := chooseSavePathWithPrefs(owner, prefs)
 	if err != nil || path == "" {
 		complete(err, false)
 		return
 	}
 	d.active.Add(1)
 	go func() {
-		err := savePNG(path, img, false)
+		err := saveImage(path, img, prefs.ImageFormat, prefs.JPEGQuality, false)
 		_ = d.post(func() { defer d.active.Add(-1); complete(err, err == nil) })
 	}()
 }
 
 func (d *desktop) settingsMenu() {
+	cp := getShotUICopy(d.currentSettingsLang())
 	d.showMenu(d.controller, cursorPoint(), []menuItem{
-		{ID: 1, Label: "再次截图时包含贴图", Checked: d.preferences.IncludePins},
-		{ID: 2, Label: "新贴图显示阴影", Checked: d.preferences.NewPinShadow},
-		{ID: 3, Label: "录制时包含鼠标指针", Checked: d.preferences.Recording.Cursor},
-		{ID: 4, Label: "录制前倒计时 3 秒", Checked: d.preferences.Recording.Countdown},
-		{ID: 5, Label: "截图时自动吸附窗口", Checked: d.preferences.SnapWindows},
-		{ID: 6, Label: "吸附到窗口内的界面元素", Checked: d.preferences.SnapElements, Disabled: !d.preferences.SnapWindows},
+		{ID: 1, Label: cp.SetMenuIncludePins, Checked: d.preferences.IncludePins},
+		{ID: 2, Label: cp.SetMenuShadow, Checked: d.preferences.NewPinShadow},
+		{ID: 3, Label: cp.SetMenuCursor, Checked: d.preferences.Recording.Cursor},
+		{ID: 4, Label: cp.SetMenuCountdown, Checked: d.preferences.Recording.Countdown},
+		{ID: 5, Label: cp.SetMenuSnapWin, Checked: d.preferences.SnapWindows},
+		{ID: 6, Label: cp.SetMenuSnapElem, Checked: d.preferences.SnapElements, Disabled: !d.preferences.SnapWindows},
 	}, func(id int) {
 		previous := d.preferences
 		switch id {

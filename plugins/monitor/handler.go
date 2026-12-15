@@ -46,12 +46,35 @@ func newMonitorHandler() *monitorHandler {
 	h.desktop = newDesktopUI(h.collector, desktopCallbacks{
 		onSettingToggle: h.persistSetting,
 		onSettingsBatch: h.persistSettingsBatch,
-		onOpenDashboard: func() {
+		onOpenDashboard: h.openDashboardFromDesktop,
+		onOpenSettings:  h.openSettingsFromDesktop,
+		onOpenTaskMgr: func() {
 			_ = exec.Command("taskmgr.exe").Start()
 		},
 		onSampleTick: h.onSampleTick,
 	})
 	return h
+}
+
+func (h *monitorHandler) openDashboardFromDesktop() {
+	host := h.getHost()
+	if host != nil && host.Supports("view.open", 1) {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := pluginsdk.OpenHostView(ctx, host, viewIDDashboard, nil, true); err == nil {
+			return
+		}
+	}
+	_ = exec.Command("taskmgr.exe").Start()
+}
+
+func (h *monitorHandler) openSettingsFromDesktop() {
+	host := h.getHost()
+	if host != nil && host.Supports("view.open", 1) {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = pluginsdk.OpenHostView(ctx, host, viewIDSettings, nil, true)
+	}
 }
 
 func (h *monitorHandler) Close() {
@@ -97,6 +120,21 @@ func (h *monitorHandler) SetHost(host pluginsdk.Host) {
 	h.collector.SetDataDir(hostCfg.DataDir)
 	h.desktop.SetDataDir(hostCfg.DataDir)
 	go h.reloadSettings()
+}
+
+// LocaleChanged implements pluginsdk.LocaleHandler to refresh widgets and open views immediately.
+func (h *monitorHandler) LocaleChanged(_ context.Context, locale string) error {
+	lang := parseLocale(locale)
+	h.mu.Lock()
+	h.lang = lang
+	h.mu.Unlock()
+	if h.desktop != nil {
+		h.desktop.SetLang(lang)
+	}
+	if h.views != nil {
+		h.views.pushAll()
+	}
+	return nil
 }
 
 func (h *monitorHandler) SettingsChanged(ctx context.Context) error {

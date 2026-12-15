@@ -42,8 +42,12 @@ func (m annotation) drawPixels(surf *pixelSurface, clip image.Rectangle, source 
 		drawAAArrow(surf, clip, a, b, m.width, m.color)
 	case "pen":
 		drawAAPen(surf, clip, m.points, offset, m.width, m.color)
+	case "highlighter":
+		drawHighlighter(surf, clip, m.points, offset, m.width, m.color)
 	case "mosaic":
 		drawMosaic(surf, clip, source, orderedRect(m.points[0], m.points[len(m.points)-1]), offset, max(8, m.width*4))
+	case "blur":
+		drawGaussianBlur(surf, clip, source, orderedRect(m.points[0], m.points[len(m.points)-1]), offset, max(4, m.width*2+2))
 	case "number":
 		radius := float64(max(11, m.width*4))
 		fillAACircle(surf, clip, float64(a.X)+0.5, float64(a.Y)+0.5, radius, m.color)

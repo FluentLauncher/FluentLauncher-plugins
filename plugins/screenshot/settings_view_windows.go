@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/FluentLauncher/FluentLauncher-plugins/sdk"
 )
@@ -60,9 +61,14 @@ type settingsSession struct {
 }
 
 type settingsStore struct {
-	mu       sync.Mutex
-	host     pluginsdk.Host
-	sessions map[string]*settingsSession
+	mu          sync.Mutex
+	host        pluginsdk.Host
+	locale      string
+	sessions    map[string]*settingsSession
+	ocrSessions map[string]*ocrViewSession
+	lastOCRText string
+	ocrLangOnce sync.Once
+	ocrLangs    []ocrLanguageOption
 }
 
 type screenshotSettingsCopy struct {
@@ -83,9 +89,32 @@ type screenshotSettingsCopy struct {
 	SnapWindowsDesc  string
 	SnapElements     string
 	SnapElementsDesc string
+	SaveGroup        string
+	SaveDir          string
+	SaveDirDesc      string
+	SaveDirPlace     string
+	PickSaveDir      string
+	FilenameTpl      string
+	FilenameTplDesc  string
+	ImageFormat      string
+	ImageFormatDesc  string
+	ImageFormatPNG   string
+	ImageFormatJPEG  string
+	JPEGQuality      string
+	JPEGQualityDesc  string
+	OCRGroup         string
+	OCRLang          string
+	OCRLangDesc      string
+	OCRLangAuto      string
+	OCRShowDialog    string
+	OCRShowDialogD   string
 	OpenShotFolder   string
 
 	RecordGroup      string
+	RecSaveDir       string
+	RecSaveDirDesc   string
+	RecSaveDirPlace  string
+	PickRecSaveDir   string
 	RecFormat        string
 	RecFormatDesc    string
 	RecFormatMP4     string
@@ -143,9 +172,32 @@ func getScreenshotSettingsCopy(lang langCode) screenshotSettingsCopy {
 			SnapWindowsDesc:  "Automatically highlight and snap to desktop window bounds",
 			SnapElements:     "Snap to UI Elements Inside Windows",
 			SnapElementsDesc: "Use UI Automation to detect controls and panels inside windows",
+			SaveGroup:        "Save Path & Format",
+			SaveDir:          "Screenshot Save Folder",
+			SaveDirDesc:      "Leave empty to use default Pictures\\FluentLauncher",
+			SaveDirPlace:     "Default: Pictures\\FluentLauncher",
+			PickSaveDir:      "Choose Screenshot Folder…",
+			FilenameTpl:      "Filename Template",
+			FilenameTplDesc:  "Supports {date}, {time}, {datetime}, {hms}, {unix}",
+			ImageFormat:      "Default Image Format",
+			ImageFormatDesc:  "PNG is lossless; JPEG creates smaller files",
+			ImageFormatPNG:   "PNG (Lossless)",
+			ImageFormatJPEG:  "JPEG (Compact)",
+			JPEGQuality:      "JPEG Quality",
+			JPEGQualityDesc:  "Higher quality means less compression (60–100)",
+			OCRGroup:         "OCR Text Recognition",
+			OCRLang:          "OCR Language",
+			OCRLangDesc:      "Offline Windows OCR language pack to prefer",
+			OCRLangAuto:      "Auto (System Profile Languages)",
+			OCRShowDialog:    "Open Editable Result View After OCR",
+			OCRShowDialogD:   "Auto-copies text and opens a window to edit, re-copy or translate",
 			OpenShotFolder:   "Open Screenshots Folder",
 
 			RecordGroup:      "Screen Recording Defaults",
+			RecSaveDir:       "Recording Save Folder",
+			RecSaveDirDesc:   "Leave empty to use default Videos\\FluentLauncher",
+			RecSaveDirPlace:  "Default: Videos\\FluentLauncher",
+			PickRecSaveDir:   "Choose Recording Folder…",
 			RecFormat:        "Recording Format",
 			RecFormatDesc:    "MP4 (H.264) supports audio tracks; GIF is ideal for short clips",
 			RecFormatMP4:     "MP4 Video (H.264)",
@@ -200,9 +252,32 @@ func getScreenshotSettingsCopy(lang langCode) screenshotSettingsCopy {
 			SnapWindowsDesc:  "移動游標時自動偵測並貼齊桌面視窗邊界",
 			SnapElements:     "吸附到視窗內的介面元素",
 			SnapElementsDesc: "透過系統介面偵測視窗內部的按鈕、面板與區域",
+			SaveGroup:        "儲存路徑與格式",
+			SaveDir:          "截圖儲存目錄",
+			SaveDirDesc:      "留空則使用系統圖片資料夾下的 FluentLauncher",
+			SaveDirPlace:     "預設：Pictures\\FluentLauncher",
+			PickSaveDir:      "選擇截圖目錄…",
+			FilenameTpl:      "檔名範本",
+			FilenameTplDesc:  "支援 {date}、{time}、{datetime}、{hms}、{unix}",
+			ImageFormat:      "預設儲存格式",
+			ImageFormatDesc:  "PNG 無損畫質；JPEG 體積更小",
+			ImageFormatPNG:   "PNG（無損）",
+			ImageFormatJPEG:  "JPEG（高壓縮）",
+			JPEGQuality:      "JPEG 畫質",
+			JPEGQualityDesc:  "數值越高畫質越清晰（60~100）",
+			OCRGroup:         "OCR 文字辨識",
+			OCRLang:          "OCR 辨識語言",
+			OCRLangDesc:      "優先使用的 Windows 本機 OCR 語言套件",
+			OCRLangAuto:      "自動（跟隨系統常用語言）",
+			OCRShowDialog:    "OCR 後開啟可編輯結果視窗",
+			OCRShowDialogD:   "自動複製文字並彈出視窗，方便修改、複製或一鍵翻譯",
 			OpenShotFolder:   "開啟截圖儲存目錄",
 
 			RecordGroup:      "錄屏預設參數",
+			RecSaveDir:       "錄影儲存目錄",
+			RecSaveDirDesc:   "留空則使用系統影片資料夾下的 FluentLauncher",
+			RecSaveDirPlace:  "預設：Videos\\FluentLauncher",
+			PickRecSaveDir:   "選擇錄影目錄…",
 			RecFormat:        "預設錄製格式",
 			RecFormatDesc:    "MP4 (H.264) 支援錄製系統聲音與麥克風；GIF 適合短片段分享",
 			RecFormatMP4:     "MP4 影片 (H.264)",
@@ -257,9 +332,32 @@ func getScreenshotSettingsCopy(lang langCode) screenshotSettingsCopy {
 			SnapWindowsDesc:  "移动光标时自动识别并对齐桌面窗口边界",
 			SnapElements:     "吸附到窗口内的界面元素",
 			SnapElementsDesc: "通过系统 UI 自动化识别窗口内部的控件与面板区域",
+			SaveGroup:        "保存路径与格式",
+			SaveDir:          "截图保存目录",
+			SaveDirDesc:      "留空则使用系统图片文件夹下的 FluentLauncher",
+			SaveDirPlace:     "默认：Pictures\\FluentLauncher",
+			PickSaveDir:      "选择截图目录…",
+			FilenameTpl:      "文件名模板",
+			FilenameTplDesc:  "支持 {date}、{time}、{datetime}、{hms}、{unix}",
+			ImageFormat:      "默认保存格式",
+			ImageFormatDesc:  "PNG 无损画质；JPEG 体积更小",
+			ImageFormatPNG:   "PNG（无损）",
+			ImageFormatJPEG:  "JPEG（小体积）",
+			JPEGQuality:      "JPEG 质量",
+			JPEGQualityDesc:  "数值越高画质越清晰（60~100）",
+			OCRGroup:         "OCR 文字识别",
+			OCRLang:          "OCR 识别语言",
+			OCRLangDesc:      "优先使用的 Windows 本机离线 OCR 语言包",
+			OCRLangAuto:      "自动（跟随系统常用语言）",
+			OCRShowDialog:    "OCR 后弹出可编辑结果窗口",
+			OCRShowDialogD:   "自动复制文字并展示编辑视图，方便修改、复制或一键翻译",
 			OpenShotFolder:   "打开截图保存目录",
 
 			RecordGroup:      "录屏默认参数",
+			RecSaveDir:       "录屏保存目录",
+			RecSaveDirDesc:   "留空则使用系统视频文件夹下的 FluentLauncher",
+			RecSaveDirPlace:  "默认：Videos\\FluentLauncher",
+			PickRecSaveDir:   "选择录屏目录…",
 			RecFormat:        "默认录制格式",
 			RecFormatDesc:    "MP4 (H.264) 支持系统声音与麦克风；GIF 适合轻量动图分享",
 			RecFormatMP4:     "MP4 视频 (H.264)",
@@ -307,12 +405,36 @@ func (d *desktop) currentHost() pluginsdk.Host {
 	return d.settings.host
 }
 
-func (d *desktop) currentSettingsLang() langCode {
-	host := d.currentHost()
-	if host == nil {
+func (d *desktop) currentSettingsLangLocked() langCode {
+	if d == nil {
 		return langZhHans
 	}
-	return parseSettingsLocale(host.Configuration().Locale)
+	if d.settings.locale != "" {
+		return parseSettingsLocale(d.settings.locale)
+	}
+	if d.settings.host == nil {
+		return langZhHans
+	}
+	return parseSettingsLocale(d.settings.host.Configuration().Locale)
+}
+
+func (d *desktop) currentSettingsLang() langCode {
+	if d == nil {
+		return langZhHans
+	}
+	d.settings.mu.Lock()
+	defer d.settings.mu.Unlock()
+	return d.currentSettingsLangLocked()
+}
+
+func (d *desktop) cachedOCRLanguages() []ocrLanguageOption {
+	if d == nil {
+		return nil
+	}
+	d.settings.ocrLangOnce.Do(func() {
+		d.settings.ocrLangs = availableOCRLanguages()
+	})
+	return d.settings.ocrLangs
 }
 
 func (d *desktop) readPreferences() preferences {
@@ -346,8 +468,7 @@ func (d *desktop) mutatePreferences(fn func(*preferences)) (preferences, error) 
 			prev := clonePreferences(d.preferences)
 			next := clonePreferences(d.preferences)
 			fn(&next)
-			next.Recording = next.Recording.normalized()
-			next.Annotation = next.Annotation.normalized()
+			next = next.normalized()
 			if saveErr := savePreferences(next); saveErr != nil {
 				d.preferences = prev
 				ch <- result{p: prev, err: saveErr}
@@ -368,8 +489,7 @@ func (d *desktop) mutatePreferences(fn func(*preferences)) (preferences, error) 
 	prev := clonePreferences(d.preferences)
 	next := clonePreferences(d.preferences)
 	fn(&next)
-	next.Recording = next.Recording.normalized()
-	next.Annotation = next.Annotation.normalized()
+	next = next.normalized()
 	if saveErr := savePreferences(next); saveErr != nil {
 		d.preferences = prev
 		return prev, saveErr
@@ -397,13 +517,58 @@ func (h handler) SetHost(host pluginsdk.Host) {
 	}
 	h.desktop.settings.mu.Lock()
 	h.desktop.settings.host = host
+	h.desktop.settings.locale = ""
 	h.desktop.settings.mu.Unlock()
+}
+
+// LocaleChanged implements pluginsdk.LocaleHandler to refresh open views immediately.
+func (h handler) LocaleChanged(_ context.Context, locale string) error {
+	if h.desktop == nil {
+		return nil
+	}
+	d := h.desktop
+	d.settings.mu.Lock()
+	d.settings.locale = strings.TrimSpace(locale)
+	host := d.settings.host
+	setSnaps := make(map[string]settingsSession, len(d.settings.sessions))
+	for id, s := range d.settings.sessions {
+		setSnaps[id] = *s
+	}
+	ocrSnaps := make(map[string]ocrViewSession, len(d.settings.ocrSessions))
+	for id, s := range d.settings.ocrSessions {
+		ocrSnaps[id] = *s
+	}
+	d.settings.mu.Unlock()
+	if host == nil || !host.Supports("view.update", 1) {
+		return nil
+	}
+	prefs := d.readPreferences()
+	for id, snap := range setSnaps {
+		id, snap := id, snap
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = pluginsdk.UpdateHostView(ctx, host, id, d.buildSettingsViewModel(snap, prefs))
+		}()
+	}
+	for id, snap := range ocrSnaps {
+		id, snap := id, snap
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = pluginsdk.UpdateHostView(ctx, host, id, d.buildOCRViewModel(snap))
+		}()
+	}
+	return nil
 }
 
 // OpenView implements pluginsdk.ViewHandler.
 func (h handler) OpenView(ctx context.Context, req pluginsdk.ViewOpenRequest) (pluginsdk.ViewModel, error) {
 	if err := ctx.Err(); err != nil {
 		return pluginsdk.ViewModel{}, err
+	}
+	if req.ViewID == viewIDOCR {
+		return h.desktop.openOCRSession(req), nil
 	}
 	if req.ViewID != viewIDSettings {
 		return pluginsdk.ViewModel{}, fmt.Errorf("unknown view: %s", req.ViewID)
@@ -436,6 +601,9 @@ func (h handler) HandleViewEvent(ctx context.Context, ev pluginsdk.ViewEvent) (p
 		return pluginsdk.ViewEventResult{}, err
 	}
 	d := h.desktop
+	if ev.ViewID == viewIDOCR {
+		return d.handleOCRViewEvent(ctx, ev)
+	}
 	d.settings.mu.Lock()
 	if d.settings.sessions == nil {
 		d.settings.sessions = map[string]*settingsSession{}
@@ -488,6 +656,37 @@ func (h handler) HandleViewEvent(ctx context.Context, ev pluginsdk.ViewEvent) (p
 			if d.controller != 0 {
 				_ = d.post(func() { d.command("record-folder") })
 			}
+		case "pick_save_dir", "pick_record_dir":
+			if host := d.currentHost(); host != nil && host.Supports("dialogs.open", 1) {
+				title := cp.PickSaveDir
+				if ev.TargetID == "pick_record_dir" {
+					title = cp.PickRecSaveDir
+				}
+				paths, err := pluginsdk.OpenFileDialog(ctx, host, pluginsdk.OpenDialogOptions{
+					Title:     title,
+					Directory: true,
+				})
+				if err == nil && len(paths) > 0 && strings.TrimSpace(paths[0]) != "" {
+					target := "saveDir"
+					if ev.TargetID == "pick_record_dir" {
+						target = "recordSaveDir"
+					}
+					nextPrefs, saveErr := d.applySettingsChange(target, paths[0])
+					prefs = nextPrefs
+					d.settings.mu.Lock()
+					if saveErr != nil {
+						sess.statusMsg = fmt.Sprintf(cp.SaveFailedFmt, saveErr.Error())
+						sess.statusErr = true
+					} else {
+						sess.statusMsg = ""
+						sess.statusErr = false
+					}
+					snap := *sess
+					d.settings.mu.Unlock()
+					vm := d.buildSettingsViewModel(snap, prefs)
+					return pluginsdk.ViewEventResult{View: &vm}, nil
+				}
+			}
 		case "reset_all":
 			nextPrefs, err := d.mutatePreferences(func(p *preferences) {
 				*p = defaultPreferences()
@@ -522,6 +721,7 @@ func (h handler) CloseView(_ context.Context, req pluginsdk.ViewCloseRequest) er
 	}
 	h.desktop.settings.mu.Lock()
 	delete(h.desktop.settings.sessions, req.SessionID)
+	delete(h.desktop.settings.ocrSessions, req.SessionID)
 	h.desktop.settings.mu.Unlock()
 	return nil
 }
@@ -561,6 +761,33 @@ func (d *desktop) applySettingsChange(targetID, value string) (preferences, erro
 		case "snapElements":
 			if b, ok := parseBool(); ok {
 				p.SnapElements = b
+				changed = true
+			}
+		case "saveDir":
+			p.SaveDir = v
+			changed = true
+		case "recordSaveDir":
+			p.RecordSaveDir = v
+			changed = true
+		case "filenameTemplate":
+			p.FilenameTemplate = v
+			changed = true
+		case "imageFormat":
+			if v == "png" || v == "jpeg" {
+				p.ImageFormat = v
+				changed = true
+			}
+		case "jpegQuality":
+			if n, ok := parseInt(); ok {
+				p.JPEGQuality = normalizeJPEGQuality(n)
+				changed = true
+			}
+		case "ocrLanguage":
+			p.OCRLanguage = v
+			changed = true
+		case "ocrShowDialog":
+			if b, ok := parseBool(); ok {
+				p.OCRShowDialog = b
 				changed = true
 			}
 		case "recFormat":
@@ -667,9 +894,9 @@ func (d *desktop) buildSettingsViewModel(sess settingsSession, prefs preferences
 	var blocks []pluginsdk.ViewBlock
 	switch activeTab {
 	case stabCapture:
-		blocks = buildCaptureSettingsBlocks(prefs, cp)
+		blocks = d.buildCaptureSettingsBlocks(prefs, cp)
 	case stabRecording:
-		blocks = buildRecordingSettingsBlocks(prefs, cp)
+		blocks = d.buildRecordingSettingsBlocks(prefs, cp)
 	case stabAnnotation:
 		blocks = buildAnnotationSettingsBlocks(prefs, cp)
 	}
@@ -701,7 +928,7 @@ func (d *desktop) buildSettingsViewModel(sess settingsSession, prefs preferences
 	}
 }
 
-func buildCaptureSettingsBlocks(prefs preferences, cp screenshotSettingsCopy) []pluginsdk.ViewBlock {
+func (d *desktop) buildCaptureSettingsBlocks(prefs preferences, cp screenshotSettingsCopy) []pluginsdk.ViewBlock {
 	children := []pluginsdk.ViewBlock{
 		{
 			Kind: pluginsdk.BlockControl,
@@ -748,6 +975,117 @@ func buildCaptureSettingsBlocks(prefs preferences, cp screenshotSettingsCopy) []
 		})
 	}
 
+	saveChildren := []pluginsdk.ViewBlock{
+		{
+			Kind: pluginsdk.BlockControl,
+			Control: &pluginsdk.ViewControl{
+				ID:          "saveDir",
+				Kind:        pluginsdk.ControlText,
+				Title:       cp.SaveDir,
+				Description: cp.SaveDirDesc,
+				TextValue:   prefs.SaveDir,
+				Placeholder: cp.SaveDirPlace,
+				Span:        2,
+			},
+		},
+		{
+			Kind: pluginsdk.BlockControl,
+			Control: &pluginsdk.ViewControl{
+				ID:          "filenameTemplate",
+				Kind:        pluginsdk.ControlText,
+				Title:       cp.FilenameTpl,
+				Description: cp.FilenameTplDesc,
+				TextValue:   prefs.FilenameTemplate,
+				Placeholder: "Screenshot_{time}",
+			},
+		},
+		{
+			Kind: pluginsdk.BlockControl,
+			Control: &pluginsdk.ViewControl{
+				ID:          "imageFormat",
+				Kind:        pluginsdk.ControlSelect,
+				Title:       cp.ImageFormat,
+				Description: cp.ImageFormatDesc,
+				TextValue:   normalizeImageFormat(prefs.ImageFormat),
+				Options: []pluginsdk.ViewControlOption{
+					{Value: "png", Label: cp.ImageFormatPNG},
+					{Value: "jpeg", Label: cp.ImageFormatJPEG},
+				},
+			},
+		},
+	}
+	if normalizeImageFormat(prefs.ImageFormat) == "jpeg" {
+		saveChildren = append(saveChildren, pluginsdk.ViewBlock{
+			Kind: pluginsdk.BlockControl,
+			Control: &pluginsdk.ViewControl{
+				ID:          "jpegQuality",
+				Kind:        pluginsdk.ControlSlider,
+				Title:       cp.JPEGQuality,
+				Description: cp.JPEGQualityDesc,
+				NumberValue: float64(normalizeJPEGQuality(prefs.JPEGQuality)),
+				Min:         pluginsdk.Float64(60),
+				Max:         pluginsdk.Float64(100),
+				Step:        pluginsdk.Float64(1),
+				Unit:        "%",
+				Span:        2,
+			},
+		})
+	}
+
+	ocrLangOpts := []pluginsdk.ViewControlOption{
+		{Value: "", Label: cp.OCRLangAuto},
+	}
+	for _, opt := range d.cachedOCRLanguages() {
+		label := opt.DisplayName
+		if label != opt.Tag {
+			label = fmt.Sprintf("%s (%s)", opt.DisplayName, opt.Tag)
+		}
+		ocrLangOpts = append(ocrLangOpts, pluginsdk.ViewControlOption{Value: opt.Tag, Label: label})
+	}
+	if prefs.OCRLanguage != "" {
+		found := false
+		for _, o := range ocrLangOpts {
+			if strings.EqualFold(o.Value, prefs.OCRLanguage) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			ocrLangOpts = append(ocrLangOpts, pluginsdk.ViewControlOption{Value: prefs.OCRLanguage, Label: prefs.OCRLanguage})
+		}
+	}
+
+	ocrChildren := []pluginsdk.ViewBlock{
+		{
+			Kind: pluginsdk.BlockControl,
+			Control: &pluginsdk.ViewControl{
+				ID:          "ocrLanguage",
+				Kind:        pluginsdk.ControlSelect,
+				Title:       cp.OCRLang,
+				Description: cp.OCRLangDesc,
+				TextValue:   prefs.OCRLanguage,
+				Options:     ocrLangOpts,
+			},
+		},
+		{
+			Kind: pluginsdk.BlockControl,
+			Control: &pluginsdk.ViewControl{
+				ID:          "ocrShowDialog",
+				Kind:        pluginsdk.ControlSwitch,
+				Title:       cp.OCRShowDialog,
+				Description: cp.OCRShowDialogD,
+				BoolValue:   prefs.OCRShowDialog,
+			},
+		},
+	}
+
+	btns := []pluginsdk.ViewButton{
+		{ID: "open_screenshot_dir", Title: cp.OpenShotFolder, Icon: "external", Tone: "subtle"},
+	}
+	if host := d.currentHost(); host != nil && host.Supports("dialogs.open", 1) {
+		btns = append(btns, pluginsdk.ViewButton{ID: "pick_save_dir", Title: cp.PickSaveDir, Tone: "subtle"})
+	}
+
 	return []pluginsdk.ViewBlock{
 		{
 			Kind:     pluginsdk.BlockGrid,
@@ -757,17 +1095,41 @@ func buildCaptureSettingsBlocks(prefs preferences, cp screenshotSettingsCopy) []
 			Children: children,
 		},
 		{
-			Kind: pluginsdk.BlockButtons,
-			Buttons: []pluginsdk.ViewButton{
-				{ID: "open_screenshot_dir", Title: cp.OpenShotFolder, Icon: "external", Tone: "subtle"},
-			},
+			Kind:     pluginsdk.BlockGrid,
+			ID:       "shot_save_grid",
+			Title:    cp.SaveGroup,
+			Columns:  2,
+			Children: saveChildren,
+		},
+		{
+			Kind:     pluginsdk.BlockGrid,
+			ID:       "shot_ocr_grid",
+			Title:    cp.OCRGroup,
+			Columns:  2,
+			Children: ocrChildren,
+		},
+		{
+			Kind:    pluginsdk.BlockButtons,
+			Buttons: btns,
 		},
 	}
 }
 
-func buildRecordingSettingsBlocks(prefs preferences, cp screenshotSettingsCopy) []pluginsdk.ViewBlock {
+func (d *desktop) buildRecordingSettingsBlocks(prefs preferences, cp screenshotSettingsCopy) []pluginsdk.ViewBlock {
 	rec := prefs.Recording
 	children := []pluginsdk.ViewBlock{
+		{
+			Kind: pluginsdk.BlockControl,
+			Control: &pluginsdk.ViewControl{
+				ID:          "recordSaveDir",
+				Kind:        pluginsdk.ControlText,
+				Title:       cp.RecSaveDir,
+				Description: cp.RecSaveDirDesc,
+				TextValue:   prefs.RecordSaveDir,
+				Placeholder: cp.RecSaveDirPlace,
+				Span:        2,
+			},
+		},
 		{
 			Kind: pluginsdk.BlockControl,
 			Control: &pluginsdk.ViewControl{
@@ -950,11 +1312,15 @@ func buildRecordingSettingsBlocks(prefs preferences, cp screenshotSettingsCopy) 
 		},
 	}
 	blocks = append(blocks, extra...)
+	recBtns := []pluginsdk.ViewButton{
+		{ID: "open_record_dir", Title: cp.OpenRecordFolder, Icon: "external", Tone: "subtle"},
+	}
+	if host := d.currentHost(); host != nil && host.Supports("dialogs.open", 1) {
+		recBtns = append(recBtns, pluginsdk.ViewButton{ID: "pick_record_dir", Title: cp.PickRecSaveDir, Tone: "subtle"})
+	}
 	blocks = append(blocks, pluginsdk.ViewBlock{
-		Kind: pluginsdk.BlockButtons,
-		Buttons: []pluginsdk.ViewButton{
-			{ID: "open_record_dir", Title: cp.OpenRecordFolder, Icon: "external", Tone: "subtle"},
-		},
+		Kind:    pluginsdk.BlockButtons,
+		Buttons: recBtns,
 	})
 	return blocks
 }

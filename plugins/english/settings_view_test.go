@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/FluentLauncher/FluentLauncher-plugins/plugins/english/translate"
@@ -12,6 +13,7 @@ type settingsMockHost struct {
 	locale   string
 	dataDir  string
 	saved    map[string]any
+	secrets  map[string]string
 	opened   []string
 	services map[string]bool
 }
@@ -31,26 +33,40 @@ func (m *settingsMockHost) Supports(service string, _ int) bool {
 }
 
 func (m *settingsMockHost) Call(_ context.Context, service string, params any, _ any) error {
-	if service == "settings.set" {
+	var payload map[string]any
+	if pm, ok := params.(map[string]any); ok {
+		payload = pm
+	} else if params != nil {
+		if raw, err := json.Marshal(params); err == nil {
+			_ = json.Unmarshal(raw, &payload)
+		}
+	}
+	if service == "settings.set" && payload != nil {
 		if m.saved == nil {
 			m.saved = map[string]any{}
 		}
-		if payload, ok := params.(map[string]any); ok {
-			if k, ok := payload["key"].(string); ok && k != "" {
-				m.saved[k] = payload["value"]
-			}
-			if vals, ok := payload["values"].(map[string]any); ok {
-				for k, v := range vals {
-					m.saved[k] = v
-				}
+		if k, ok := payload["key"].(string); ok && k != "" {
+			m.saved[k] = payload["value"]
+		}
+		if vals, ok := payload["values"].(map[string]any); ok {
+			for k, v := range vals {
+				m.saved[k] = v
 			}
 		}
 	}
-	if service == "view.open" {
-		if payload, ok := params.(map[string]any); ok {
-			if id, ok := payload["viewId"].(string); ok {
-				m.opened = append(m.opened, id)
+	if service == "secrets.set" && payload != nil {
+		if m.secrets == nil {
+			m.secrets = map[string]string{}
+		}
+		if k, ok := payload["key"].(string); ok && k != "" {
+			if v, ok := payload["value"].(string); ok {
+				m.secrets[k] = v
 			}
+		}
+	}
+	if service == "view.open" && payload != nil {
+		if id, ok := payload["viewId"].(string); ok {
+			m.opened = append(m.opened, id)
 		}
 	}
 	return nil
@@ -239,4 +255,104 @@ func TestEnglishSettingsViewTestTranslateAction(t *testing.T) {
 		t.Fatalf("test_translate failed: %v", err)
 	}
 	_ = p.CloseView(ctx, pluginsdk.ViewCloseRequest{SessionID: "s-tr"})
+}
+
+func TestEnglishSettingsViewBailianTTSPresetsSecretsAndScreenSelection(t *testing.T) {
+	ctx := context.Background()
+	p := newEnglishPlugin()
+	host := &settingsMockHost{
+		locale:  "zh-CN",
+		dataDir: t.TempDir(),
+		services: map[string]bool{
+			"settings.get": true,
+			"settings.set": true,
+			"secrets.get":  true,
+			"secrets.set":  true,
+			"view.open":    true,
+			"view.update":  true,
+		},
+	}
+	p.SetHost(host)
+
+	// Open General tab and verify screen selection toggles.
+	vm, err := p.OpenView(ctx, pluginsdk.ViewOpenRequest{SessionID: "s-new", ViewID: viewIDSettings})
+	if err != nil {
+		t.Fatalf("OpenView: %v", err)
+	}
+	ctrls := collectControlIDs(vm.Blocks)
+	if ctrls["enableScreenSelection"] == nil || ctrls["selectionAutoPopup"] == nil {
+		t.Fatalf("expected screen selection controls on general tab, got %+v", ctrls)
+	}
+	res, err := p.HandleViewEvent(ctx, pluginsdk.ViewEvent{
+		SessionID: "s-new", ViewID: viewIDSettings, Type: pluginsdk.ViewEventChange,
+		TargetID: "selectionAutoPopup", Value: "true",
+	})
+	if err != nil || res.View == nil {
+		t.Fatalf("toggle selectionAutoPopup: %v", err)
+	}
+	if !p.currentConfig(ctx).SelectionAutoPopup {
+		t.Fatal("expected SelectionAutoPopup=true")
+	}
+
+	// Switch to TTS tab and apply Bailian (DashScope) one-click preset.
+	res, err = p.HandleViewEvent(ctx, pluginsdk.ViewEvent{
+		SessionID: "s-new", ViewID: viewIDSettings, Type: pluginsdk.ViewEventTab, TargetID: stabTTS,
+	})
+	if err != nil || res.View == nil {
+		t.Fatalf("switch to tts tab: %v", err)
+	}
+	res, err = p.HandleViewEvent(ctx, pluginsdk.ViewEvent{
+		SessionID: "s-new", ViewID: viewIDSettings, Type: pluginsdk.ViewEventAction, TargetID: "tts_preset_dashscope",
+	})
+	if err != nil || res.View == nil {
+		t.Fatalf("apply tts_preset_dashscope: %v", err)
+	}
+	cfg := p.currentConfig(ctx)
+	if cfg.TTSProvider != "dashscope" || cfg.TTSModel != "qwen3-tts-flash" || cfg.TTSVoice != "Cherry" {
+		t.Fatalf("unexpected dashscope preset config: %+v", cfg)
+	}
+	ctrls = collectControlIDs(res.View.Blocks)
+	if ctrls["ttsApiKey"] == nil || ctrls["ttsApiKey"].Kind != pluginsdk.ControlSecret {
+		t.Fatalf("expected ControlSecret for ttsApiKey, got %+v", ctrls["ttsApiKey"])
+	}
+
+	// Saving API key stores it in DPAPI secrets.set and clears plaintext settings.set.
+	_, err = p.HandleViewEvent(ctx, pluginsdk.ViewEvent{
+		SessionID: "s-new", ViewID: viewIDSettings, Type: pluginsdk.ViewEventChange,
+		TargetID: "ttsApiKey", Value: "sk-bailian-test-key",
+	})
+	if err != nil {
+		t.Fatalf("change ttsApiKey: %v", err)
+	}
+	if host.secrets["ttsApiKey"] != "sk-bailian-test-key" {
+		t.Fatalf("expected secret persisted in secrets.set, got %+v", host.secrets)
+	}
+	if host.saved["ttsApiKey"] != "" {
+		t.Fatalf("expected plaintext ttsApiKey cleared in settings.set, got %v", host.saved["ttsApiKey"])
+	}
+
+	// Switch to ElevenLabs and MiniMax to verify conditional fields.
+	for _, provider := range []string{"elevenlabs", "minimax"} {
+		res, err = p.HandleViewEvent(ctx, pluginsdk.ViewEvent{
+			SessionID: "s-new", ViewID: viewIDSettings, Type: pluginsdk.ViewEventChange,
+			TargetID: "ttsProvider", Value: provider,
+		})
+		if err != nil || res.View == nil {
+			t.Fatalf("switch ttsProvider to %s: %v", provider, err)
+		}
+		ctrls = collectControlIDs(res.View.Blocks)
+		if ctrls["ttsApiKey"] == nil || ctrls["ttsVoice"] == nil {
+			t.Fatalf("missing required controls for %s: %+v", provider, ctrls)
+		}
+	}
+
+	// Verify LocaleChanged updates settings view language immediately.
+	if err := p.LocaleChanged(ctx, "en-US"); err != nil {
+		t.Fatalf("LocaleChanged: %v", err)
+	}
+	vmEn, err := p.OpenView(ctx, pluginsdk.ViewOpenRequest{SessionID: "s-new", ViewID: viewIDSettings})
+	if err != nil || vmEn.Title != "English Dictionary Settings" {
+		t.Fatalf("expected English title after LocaleChanged, got %q err=%v", vmEn.Title, err)
+	}
+	_ = p.CloseView(ctx, pluginsdk.ViewCloseRequest{SessionID: "s-new"})
 }

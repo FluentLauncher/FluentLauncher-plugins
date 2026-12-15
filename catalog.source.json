@@ -82,21 +82,21 @@
       "zh-Hant": "截圖與貼圖"
     },
     "summary": {
-      "zh-Hans": "截图标注、长截图与录制（MP4 带声音 / GIF）：用户滚动，细线实时预览、底部操作、持续选区框与自动拼接；主题菜单、像素放大镜、原地贴图。不上传、不留历史。",
-      "en": "Annotate, record MP4 with sound or GIF, and stitch as you scroll, with a minimal live preview, bottom controls and a persistent selection outline. Includes themed menus, a pixel magnifier and pinned images. No uploads or history.",
-      "zh-Hant": "截圖標註、長截圖與錄製（MP4 含聲音 / GIF）：使用者捲動，細線即時預覽、底部操作、持續選區框與自動拼接；主題選單、像素放大鏡、原地貼圖。不上傳、不留歷史。"
+      "zh-Hans": "截图标注（含荧光笔与高斯模糊）、离线 OCR 编辑与一键翻译、长截图拼接、MP4/GIF 录制与原地贴图；支持自定义保存路径/模板与 PNG/JPEG 格式。",
+      "en": "Annotate (with highlighter & Gaussian blur), offline OCR with editable copy/translate view, stitched scrolling, MP4/GIF recording, custom save path/format, and on-screen pinning.",
+      "zh-Hant": "截圖標註（含螢光筆與高斯模糊）、離線 OCR 編輯與一鍵翻譯、長截圖拼接、MP4/GIF 錄製與原地貼圖；支援自訂儲存路徑/範本與 PNG/JPEG 格式。"
     },
     "author": "FluentLauncher",
     "homepage": "https://github.com/FluentLauncher/FluentLauncher-plugins",
     "description": {
-      "zh-Hans": "截图标注、长截图与录制（MP4 带声音 / GIF）：用户滚动，细线实时预览、底部操作、持续选区框与自动拼接；主题菜单、像素放大镜、原地贴图。不上传、不留历史。",
-      "en": "Annotate, record MP4 with sound or GIF, and stitch as you scroll, with a minimal live preview, bottom controls and a persistent selection outline. Includes themed menus, a pixel magnifier and pinned images. No uploads or history.",
-      "zh-Hant": "截圖標註、長截圖與錄製（MP4 含聲音 / GIF）：使用者捲動，細線即時預覽、底部操作、持續選區框與自動拼接；主題選單、像素放大鏡、原地貼圖。不上傳、不留歷史。"
+      "zh-Hans": "截图标注（含荧光笔与高斯模糊）、离线 OCR 识别与结果编辑/一键翻译、长截图拼接、MP4（含声音）/ GIF 录制、像素放大镜、原地贴图与中英繁三语界面；支持自定义保存目录、文件名模板与 PNG/JPEG 格式。仅主动捕获，不上传、不留历史。",
+      "en": "Region capture with highlighter & Gaussian blur annotations, offline Windows OCR with editable result & one-click translation, manual-scroll stitching, MP4 (with audio) / GIF recording, custom save folder/template & PNG/JPEG export, pixel magnifier, themed menus, and on-screen pinning. No uploads or history.",
+      "zh-Hant": "截圖標註（含螢光筆與高斯模糊）、離線 OCR 辨識與結果編輯/一鍵翻譯、長截圖拼接、MP4（含聲音）/ GIF 錄製、像素放大鏡、原地貼圖與中英繁三語介面；支援自訂儲存目錄、檔名範本與 PNG/JPEG 格式。僅主動擷取，不上傳、不留歷史。"
     },
     "usage": {
-      "zh-Hans": "输入 截图 选择截图方式；在快捷键页启用区域截图、文字识别或贴图命令。工具条上的识别按钮（O）把选区里的文字复制到剪贴板。长截图由你滚动，插件自动拼接。输入 录屏 或点工具条上的录制按钮录制 MP4 / GIF，保存在系统视频文件夹。",
-      "en": "Type screenshot to choose a capture mode, or enable capture, text recognition and pin commands in Shortcuts. The toolbar's text button (O) copies the text in the selection. Scroll manually for stitched captures. Type record or use the toolbar's record button to record MP4 or GIF into your Videos folder.",
-      "zh-Hant": "輸入 截圖 選擇擷取方式；在快捷鍵頁啟用區域截圖、文字辨識或貼圖命令。工具列上的辨識按鈕（O）把選區裡的文字複製到剪貼簿。長截圖由你捲動，外掛程式自動拼接。輸入 錄屏 或點工具列上的錄製按鈕錄製 MP4 / GIF，儲存在系統影片資料夾。"
+      "zh-Hans": "输入 截图 选择截图方式；工具条支持荧光笔(H)、高斯模糊(U)及 OCR(O) 识别后编辑复制或一键翻译。在设置中可自定义保存路径、文件名模板、PNG/JPEG 格式及 OCR 识别语言。",
+      "en": "Type screenshot to pick a capture mode; use highlighter (H), Gaussian blur (U), or OCR (O) to edit, copy, or translate text. Customize save directories, filename templates, PNG/JPEG format, and OCR language in Settings.",
+      "zh-Hant": "輸入 截圖 選擇擷取方式；工具列支援螢光筆(H)、高斯模糊(U)及 OCR(O) 辨識後編輯複製或一鍵翻譯。在設定中可自訂儲存路徑、檔名範本、PNG/JPEG 格式與 OCR 辨識語言。"
     }
   },
   {
@@ -107,21 +107,21 @@
       "zh-Hant": "英語查詞與生詞本"
     },
     "summary": {
-      "zh-Hans": "离线极速查词、多语种互译与对比、可扩展 AI 语音与助记润色、全局划词即译与 SM-2 闪卡/拼写复习。",
-      "en": "Fast offline dictionary, 9-language translation & comparison, extensible AI TTS & writing polish, global selection lookup, and SM-2 flashcard/spelling review.",
-      "zh-Hant": "離線極速查詞、多語種互譯與對比、可擴展 AI 語音與助記潤色、全域劃詞即譯與 SM-2 閃卡/拼寫複習。"
+      "zh-Hans": "离线极速查词、桌面屏幕划词悬浮翻译、多语种互译与对比、百炼/ElevenLabs/MiniMax/OpenAI 多引擎 AI 语音、生词本 CSV/TXT 导入与 SM-2 复习。",
+      "en": "Fast offline dictionary, desktop screen-selection popup translation, 9-language translation, Bailian/ElevenLabs/MiniMax/OpenAI AI TTS, vocab CSV/TXT import, and SM-2 review.",
+      "zh-Hant": "離線極速查詞、桌面螢幕劃詞懸浮翻譯、多語種互譯與對比、百煉/ElevenLabs/MiniMax/OpenAI 多引擎 AI 語音、生詞本匯入與 SM-2 複習。"
     },
     "author": "FluentLauncher",
     "homepage": "https://github.com/FluentLauncher/FluentLauncher-plugins",
     "description": {
-      "zh-Hans": "内置 80,000 词精简高频离线词库，支持 9 语种在线互译与双引擎对比、在线汉英反查、可扩展第三方/AI 语音（OpenAI 兼容 / Azure Neural / FishAudio）、按需 AI 词根助记与多风格润色、全局划词即查即译、段落重点词入本、生词笔记与 SM-2 闪卡/拼写自测复习。",
-      "en": "Bundled 80,000-word offline dictionary with 9-language translation & side-by-side comparison, reverse zh-to-en lookup, pluggable AI TTS (OpenAI-compatible / Azure Neural / FishAudio), on-demand AI etymology & multi-style polish, global selection capture, passage keyword extraction, personal notes, and SM-2 flashcard/spelling review.",
-      "zh-Hant": "內建 80,000 詞精簡高頻離線詞庫，支援 9 語種線上互譯與雙引擎對比、可擴展 AI 語音、AI 詞根助記與多風格潤色、全域劃詞即譯與 SM-2 閃卡/拼寫複習。"
+      "zh-Hans": "内置 80,000 词精简高频离线词库，支持桌面任意应用屏幕划词悬浮图标与即时翻译卡片、9 语种在线互译与双引擎对比、阿里云百炼 (Qwen-TTS) / ElevenLabs / MiniMax / OpenAI 兼容 / Azure Neural / FishAudio 多引擎语音朗读与一键预设、DPAPI 加密密钥存储、按需 AI 助记润色、CSV/TXT 生词导入与 SM-2 闪卡/拼写复习。",
+      "en": "Bundled 80,000-word offline dictionary with desktop screen-selection floating badge & instant translation popup, 9-language translation & comparison, Alibaba Bailian (Qwen-TTS) / ElevenLabs / MiniMax / OpenAI-compatible / Azure Neural / FishAudio TTS with one-click presets, DPAPI-encrypted API key storage, AI etymology & polish, CSV/TXT vocab import, and SM-2 flashcard/spelling review.",
+      "zh-Hant": "內建 80,000 詞離線詞庫，支援桌面螢幕劃詞懸浮翻譯卡片、9 語種互譯與對比、阿里雲百煉 (Qwen-TTS) / ElevenLabs / MiniMax / OpenAI 相容 / Azure / FishAudio 多引擎 AI 語音與一鍵預設、DPAPI 加密金鑰、CSV/TXT 生詞匯入與 SM-2 閃卡複習。"
     },
     "usage": {
-      "zh-Hans": "输入 en 查词或复习，输入 fy 或 fy >ja 翻译；在快捷键页绑定「划词查词与翻译」即可在任意应用选中文字一键查译；在设置填入 AI/TTS 密钥可按需开启 AI 语音与语境润色。",
-      "en": "Type en for dictionary/review or fy / fy >ja for translation; bind global selection lookup in Shortcuts; optionally configure AI/TTS keys for neural voices and writing polish.",
-      "zh-Hant": "輸入 en 查詞或複習，輸入 fy 或 fy >ja 翻譯；可在快捷鍵頁綁定「劃詞查詞與翻譯」一键查譯。"
+      "zh-Hans": "在桌面任意窗口拖选或双击文本点击悬浮「译」图标即可划词翻译；输入 en 查词或复习，输入 fy 或 fy >ja 翻译；在设置页可一键套用百炼/OpenAI 等语音与 AI 预设并导入生词本。",
+      "en": "Select or double-click text anywhere on desktop and click the floating translate badge; type en for dictionary/review or fy / fy >ja for translation; apply one-click Bailian/OpenAI TTS & AI presets or import CSV/TXT vocab in Settings.",
+      "zh-Hant": "在桌面任意視窗選取文字點擊懸浮「譯」圖示即可劃詞翻譯；輸入 en 查詞或複習，輸入 fy 翻譯；在設定頁可一鍵套用百煉/OpenAI 等語音與 AI 預設並匯入生詞。"
     }
   },
   {

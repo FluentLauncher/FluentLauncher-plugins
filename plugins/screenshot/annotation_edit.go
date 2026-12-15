@@ -87,7 +87,7 @@ func (m annotation) bounds(textRect image.Rectangle) image.Rectangle {
 		p := m.points[0]
 		r := max(11, m.width*4)
 		return image.Rect(p.X-r, p.Y-r, p.X+r+1, p.Y+r+1)
-	case "pen":
+	case "pen", "highlighter":
 		b := m.pointBounds()
 		if b.Dx() < 2 {
 			b.Max.X = b.Min.X + 2
@@ -117,6 +117,11 @@ func (m annotation) visualBounds(textRect image.Rectangle) image.Rectangle {
 	case "pen":
 		b := m.pointBounds()
 		return image.Rect(b.Min.X-pad, b.Min.Y-pad, b.Max.X+1+pad, b.Max.Y+1+pad)
+	case "highlighter":
+		hw := max(14, w*5)
+		hpad := max(8, (hw+1)/2+4)
+		b := m.pointBounds()
+		return image.Rect(b.Min.X-hpad, b.Min.Y-hpad, b.Max.X+1+hpad, b.Max.Y+1+hpad)
 	case "line":
 		r := orderedRect(m.points[0], m.points[len(m.points)-1])
 		return image.Rect(r.Min.X-pad, r.Min.Y-pad, r.Max.X+1+pad, r.Max.Y+1+pad)
@@ -165,7 +170,7 @@ func (m annotation) handles(textRect image.Rectangle) []annotationHandle {
 			{kind: handleStart, pos: a},
 			{kind: handleEnd, pos: b},
 		}
-	case "rect", "ellipse", "mosaic":
+	case "rect", "ellipse", "mosaic", "blur":
 		r := orderedRect(m.points[0], m.points[len(m.points)-1])
 		mx, my := (r.Min.X+r.Max.X)/2, (r.Min.Y+r.Max.Y)/2
 		return []annotationHandle{
@@ -178,7 +183,7 @@ func (m annotation) handles(textRect image.Rectangle) []annotationHandle {
 			{kind: handleSW, pos: image.Pt(r.Min.X, r.Max.Y)},
 			{kind: handleW, pos: image.Pt(r.Min.X, my)},
 		}
-	case "pen":
+	case "pen", "highlighter":
 		r := m.bounds(textRect)
 		return []annotationHandle{
 			{kind: handleNW, pos: image.Pt(r.Min.X, r.Min.Y)},
@@ -270,22 +275,26 @@ func (m annotation) hitBody(p image.Point, textRect image.Rectangle, tol int) bo
 			return sd <= hitTol
 		}
 		return math.Abs(sd) <= hitTol
-	case "pen":
-		if len(m.points) == 1 {
-			return math.Hypot(px-(float64(m.points[0].X)+0.5), py-(float64(m.points[0].Y)+0.5)) <= hitTol
+	case "pen", "highlighter":
+		curTol := hitTol
+		if m.kind == "highlighter" {
+			curTol = max(hitTol, float64(max(14, m.width*5))*0.5+4.5)
 		}
-		box := m.pointBounds().Inset(-int(math.Ceil(hitTol)) - 2)
+		if len(m.points) == 1 {
+			return math.Hypot(px-(float64(m.points[0].X)+0.5), py-(float64(m.points[0].Y)+0.5)) <= curTol
+		}
+		box := m.pointBounds().Inset(-int(math.Ceil(curTol)) - 2)
 		if !p.In(box) {
 			return false
 		}
 		for i := 1; i < len(m.points); i++ {
 			a, b := m.points[i-1], m.points[i]
-			if distPointToSegment(px, py, float64(a.X)+0.5, float64(a.Y)+0.5, float64(b.X)+0.5, float64(b.Y)+0.5) <= hitTol {
+			if distPointToSegment(px, py, float64(a.X)+0.5, float64(a.Y)+0.5, float64(b.X)+0.5, float64(b.Y)+0.5) <= curTol {
 				return true
 			}
 		}
 		return false
-	case "mosaic":
+	case "mosaic", "blur":
 		r := orderedRect(m.points[0], m.points[len(m.points)-1])
 		return p.In(r.Inset(-4))
 	case "text":
@@ -406,7 +415,7 @@ func (m *annotation) applyHandleDrag(orig annotation, kind handleKind, p image.P
 			}
 		}
 		m.points = []image.Point{a, b}
-	case "rect", "ellipse", "mosaic":
+	case "rect", "ellipse", "mosaic", "blur":
 		r := orderedRect(orig.points[0], orig.points[len(orig.points)-1])
 		clamped := clampEdgePoint(p, bounds)
 		var anchor image.Point
@@ -449,7 +458,7 @@ func (m *annotation) applyHandleDrag(orig annotation, kind handleKind, p image.P
 			r.Max.Y = min(bounds.Max.Y, r.Min.Y+2)
 		}
 		m.points = []image.Point{r.Min, r.Max}
-	case "pen":
+	case "pen", "highlighter":
 		origBox := orig.bounds(image.Rectangle{})
 		r := origBox
 		clamped := clampPoint(p, bounds)

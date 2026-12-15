@@ -13,16 +13,18 @@ import (
 
 const pluginID = "official.english"
 
-// Config holds the runtime settings loaded from the host's settings.get service.
+// Config holds the runtime settings loaded from the host's settings.get / secrets.get services.
 type Config struct {
-	TranslateProvider string
-	APIKeyID          string
-	APIKeySecret      string
-	AzureRegion       string
-	EnableFreeDict    bool
-	DailyReviewLimit  int
+	TranslateProvider     string
+	APIKeyID              string
+	APIKeySecret          string
+	AzureRegion           string
+	EnableFreeDict        bool
+	DailyReviewLimit      int
+	EnableScreenSelection bool
+	SelectionAutoPopup    bool
 
-	// Extensible TTS settings (v1.3)
+	// Extensible TTS settings
 	TTSProvider string
 	TTSBaseURL  string
 	TTSAPIKey   string
@@ -30,7 +32,7 @@ type Config struct {
 	TTSVoice    string
 	TTSSpeed    float64
 
-	// Optional OpenAI-compatible AI LLM settings (v1.3)
+	// Optional OpenAI-compatible AI LLM settings
 	AIBaseURL string
 	AIAPIKey  string
 	AIModel   string
@@ -38,11 +40,13 @@ type Config struct {
 
 func defaultConfig() Config {
 	return Config{
-		TranslateProvider: "auto",
-		EnableFreeDict:    true,
-		DailyReviewLimit:  15,
-		TTSProvider:       "auto",
-		TTSSpeed:          1.0,
+		TranslateProvider:     "auto",
+		EnableFreeDict:        true,
+		DailyReviewLimit:      15,
+		EnableScreenSelection: true,
+		SelectionAutoPopup:    false,
+		TTSProvider:           "auto",
+		TTSSpeed:              1.0,
 	}
 }
 
@@ -64,7 +68,7 @@ func (c Config) normalized() Config {
 	}
 
 	switch strings.ToLower(strings.TrimSpace(c.TTSProvider)) {
-	case "auto", "openai_compat", "azure_tts", "fish_audio", "system":
+	case "auto", "dashscope", "openai_compat", "elevenlabs", "minimax", "azure_tts", "fish_audio", "system":
 		c.TTSProvider = strings.ToLower(strings.TrimSpace(c.TTSProvider))
 	default:
 		c.TTSProvider = "auto"
@@ -117,12 +121,14 @@ func loadConfigFromHost(ctx context.Context, host pluginsdk.Host) Config {
 
 	var resp struct {
 		Values struct {
-			TranslateProvider *string  `json:"translateProvider"`
-			APIKeyID          *string  `json:"apiKeyId"`
-			APIKeySecret      *string  `json:"apiKeySecret"`
-			AzureRegion       *string  `json:"azureRegion"`
-			EnableFreeDict    *bool    `json:"enableFreeDict"`
-			DailyReviewLimit  *float64 `json:"dailyReviewLimit"`
+			TranslateProvider     *string  `json:"translateProvider"`
+			APIKeyID              *string  `json:"apiKeyId"`
+			APIKeySecret          *string  `json:"apiKeySecret"`
+			AzureRegion           *string  `json:"azureRegion"`
+			EnableFreeDict        *bool    `json:"enableFreeDict"`
+			DailyReviewLimit      *float64 `json:"dailyReviewLimit"`
+			EnableScreenSelection *bool    `json:"enableScreenSelection"`
+			SelectionAutoPopup    *bool    `json:"selectionAutoPopup"`
 
 			TTSProvider *string  `json:"ttsProvider"`
 			TTSBaseURL  *string  `json:"ttsBaseURL"`
@@ -157,6 +163,12 @@ func loadConfigFromHost(ctx context.Context, host pluginsdk.Host) Config {
 	if resp.Values.DailyReviewLimit != nil {
 		cfg.DailyReviewLimit = int(*resp.Values.DailyReviewLimit)
 	}
+	if resp.Values.EnableScreenSelection != nil {
+		cfg.EnableScreenSelection = *resp.Values.EnableScreenSelection
+	}
+	if resp.Values.SelectionAutoPopup != nil {
+		cfg.SelectionAutoPopup = *resp.Values.SelectionAutoPopup
+	}
 	if resp.Values.TTSProvider != nil {
 		cfg.TTSProvider = *resp.Values.TTSProvider
 	}
@@ -183,6 +195,19 @@ func loadConfigFromHost(ctx context.Context, host pluginsdk.Host) Config {
 	}
 	if resp.Values.AIModel != nil {
 		cfg.AIModel = *resp.Values.AIModel
+	}
+	// Prefer DPAPI-encrypted secrets when available on newer hosts, while
+	// transparently preserving legacy plaintext values from config.json.
+	if host.Supports("secrets.get", 1) {
+		if v, ok, err := pluginsdk.GetSecret(ctx, host, "apiKeySecret"); err == nil && ok && v != "" {
+			cfg.APIKeySecret = v
+		}
+		if v, ok, err := pluginsdk.GetSecret(ctx, host, "ttsApiKey"); err == nil && ok && v != "" {
+			cfg.TTSAPIKey = v
+		}
+		if v, ok, err := pluginsdk.GetSecret(ctx, host, "aiApiKey"); err == nil && ok && v != "" {
+			cfg.AIAPIKey = v
+		}
 	}
 	return cfg.normalized()
 }

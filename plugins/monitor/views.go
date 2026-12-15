@@ -235,6 +235,35 @@ func (v *viewManager) pushUpdates(snap Snapshot) {
 	}
 }
 
+// pushAll refreshes every open view (including all settings tabs), used after locale changes.
+func (v *viewManager) pushAll() {
+	host := v.handler.getHost()
+	if host == nil || !host.Supports("view.update", 1) {
+		return
+	}
+	v.mu.Lock()
+	if len(v.sessions) == 0 {
+		v.mu.Unlock()
+		return
+	}
+	list := make([]viewSession, 0, len(v.sessions))
+	for _, s := range v.sessions {
+		list = append(list, *s)
+	}
+	v.mu.Unlock()
+
+	cfg := v.handler.getConfig()
+	snap, _, _, _ := v.handler.collector.Latest(cfg, false)
+	for i := range list {
+		vm := v.buildModel(&list[i], cfg, snap)
+		go func(sid string, model pluginsdk.ViewModel) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = pluginsdk.UpdateHostView(ctx, host, sid, model)
+		}(list[i].sessionID, vm)
+	}
+}
+
 func (v *viewManager) buildModel(sess *viewSession, cfg Config, snap Snapshot) pluginsdk.ViewModel {
 	if sess.viewID == viewIDSettings {
 		return v.buildSettingsModel(sess, cfg, snap)

@@ -2,7 +2,10 @@
 
 package audio
 
-import "errors"
+import (
+	"context"
+	"errors"
+)
 
 // Player is a no-op fallback on non-Windows platforms.
 type Player struct{}
@@ -16,5 +19,8 @@ func (*Player) PlayAsync(string, string) error {
 	return errors.New("当前系统不支持 Windows 本地发音播放")
 }
 func (*Player) SpeakAsync(SpeakRequest) error {
+	return errors.New("当前系统不支持 Windows 本地发音播放")
+}
+func (*Player) TestSpeak(context.Context, TTSConfig, SpeakRequest) error {
 	return errors.New("当前系统不支持 Windows 本地发音播放")
 }

@@ -50,6 +50,8 @@ type uiStrings struct {
 	DiskFreeLabel       string
 
 	// Context menu
+	MenuDashboard       string
+	MenuSettings        string
 	MenuTaskMgr         string
 	MenuStyleCard       string
 	MenuStyleCompact    string
@@ -142,6 +144,8 @@ func getStrings(lang langCode) uiStrings {
 			TopProcsTitle:       "Top Processes",
 			DiskFreeLabel:       "Free",
 
+			MenuDashboard:       "Open Monitor Dashboard",
+			MenuSettings:        "Monitor Settings…",
 			MenuTaskMgr:         "Open Task Manager",
 			MenuStyleCard:       "Style: Modern Card",
 			MenuStyleCompact:    "Style: Compact Pill",
@@ -228,6 +232,8 @@ func getStrings(lang langCode) uiStrings {
 			TopProcsTitle:       "高佔用處理程序",
 			DiskFreeLabel:       "剩餘",
 
+			MenuDashboard:       "開啟系統監控面板",
+			MenuSettings:        "監控設定…",
 			MenuTaskMgr:         "開啟工作管理員",
 			MenuStyleCard:       "風格：現代卡片",
 			MenuStyleCompact:    "風格：極簡膠囊",
@@ -314,6 +320,8 @@ func getStrings(lang langCode) uiStrings {
 			TopProcsTitle:       "高占用进程",
 			DiskFreeLabel:       "剩余",
 
+			MenuDashboard:       "打开系统监控面板",
+			MenuSettings:        "监控设置…",
 			MenuTaskMgr:         "打开任务管理器",
 			MenuStyleCard:       "风格：现代卡片",
 			MenuStyleCompact:    "风格：极简胶囊",

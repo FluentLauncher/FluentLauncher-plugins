@@ -771,14 +771,36 @@ type penTile struct {
 // overlapping joins never double-blend and large diagonal strokes never allocate
 // megabyte-scale full-bounding-box masks.
 func drawAAPen(s *pixelSurface, clip image.Rectangle, raw []image.Point, offset image.Point, width int, color uint32) {
+	drawAAPenAlpha(s, clip, raw, offset, width, color, 255)
+}
+
+func drawHighlighter(s *pixelSurface, clip image.Rectangle, raw []image.Point, offset image.Point, width int, color uint32) {
+	drawAAPenAlpha(s, clip, raw, offset, max(14, width*5), color, 110)
+}
+
+func scaleCoverage(cov, opacity uint8) uint8 {
+	if opacity == 255 {
+		return cov
+	}
+	return uint8((uint32(cov)*uint32(opacity) + 127) / 255)
+}
+
+func drawAAPenAlpha(s *pixelSurface, clip image.Rectangle, raw []image.Point, offset image.Point, width int, color uint32, opacity uint8) {
 	clip = clip.Intersect(s.bounds)
-	if clip.Empty() || len(raw) == 0 {
+	if clip.Empty() || len(raw) == 0 || opacity == 0 {
 		return
 	}
 	pts := penStrokePoints(raw, offset)
 	radius := max(0.75, float64(max(1, width))*0.5)
 	if len(pts) == 1 {
-		fillAACircle(s, clip, pts[0].x, pts[0].y, radius, color)
+		if opacity == 255 {
+			fillAACircle(s, clip, pts[0].x, pts[0].y, radius, color)
+			return
+		}
+		red, green, blue := unpackRGB(color)
+		rasterCapsuleCoverage(clip, pts[0].x, pts[0].y, pts[0].x, pts[0].y, radius, func(x, y int, cov uint8) {
+			s.blendPixel(x, y, red, green, blue, scaleCoverage(cov, opacity))
+		})
 		return
 	}
 	pad := radius + 1.5
@@ -814,7 +836,7 @@ func drawAAPen(s *pixelSurface, clip image.Rectangle, raw []image.Point, offset 
 	if visible == 1 {
 		a, b := pts[firstIdx-1], pts[firstIdx]
 		rasterCapsuleCoverage(activeBox, a.x, a.y, b.x, b.y, radius, func(x, y int, cov uint8) {
-			s.blendPixel(x, y, red, green, blue, cov)
+			s.blendPixel(x, y, red, green, blue, scaleCoverage(cov, opacity))
 		})
 		return
 	}
@@ -840,7 +862,7 @@ func drawAAPen(s *pixelSurface, clip image.Rectangle, raw []image.Point, offset 
 			row := covBuf[(y-activeBox.Min.Y)*w:]
 			for x := 0; x < w; x++ {
 				if cov := row[x]; cov != 0 {
-					s.blendPixel(activeBox.Min.X+x, y, red, green, blue, cov)
+					s.blendPixel(activeBox.Min.X+x, y, red, green, blue, scaleCoverage(cov, opacity))
 				}
 			}
 		}
@@ -888,7 +910,7 @@ func drawAAPen(s *pixelSurface, clip image.Rectangle, raw []image.Point, offset 
 			py := by + ly
 			for lx := x0; lx < x1; lx++ {
 				if cov := row[lx]; cov != 0 {
-					s.blendPixel(bx+lx, py, red, green, blue, cov)
+					s.blendPixel(bx+lx, py, red, green, blue, scaleCoverage(cov, opacity))
 				}
 			}
 		}
@@ -1053,6 +1075,119 @@ func drawMosaic(s *pixelSurface, clip image.Rectangle, source *image.RGBA, area 
 					s.blendPixel(xx, yy, r, g, b, 255)
 				}
 			}
+		}
+	}
+}
+
+// drawGaussianBlur applies a fast 3-pass separable box blur (closely approximating
+// a true Gaussian kernel) over area from source and writes the clipped region to s.
+func drawGaussianBlur(s *pixelSurface, clip image.Rectangle, source *image.RGBA, area image.Rectangle, offset image.Point, radius int) {
+	if source == nil {
+		return
+	}
+	area = area.Intersect(source.Bounds())
+	if area.Empty() {
+		return
+	}
+	clip = clip.Intersect(s.bounds)
+	dstArea := area.Sub(offset).Intersect(clip)
+	if dstArea.Empty() {
+		return
+	}
+	radius = max(3, min(radius, 36))
+	// Expand work region slightly to avoid dark borders when blurring near area edges.
+	pad := min(radius*2, 48)
+	work := area.Inset(-pad).Intersect(source.Bounds())
+	w, h := work.Dx(), work.Dy()
+	if w <= 0 || h <= 0 {
+		return
+	}
+	cur := make([]uint8, w*h*3)
+	tmp := make([]uint8, w*h*3)
+	for y := 0; y < h; y++ {
+		srcRow := source.Pix[(work.Min.Y+y-source.Rect.Min.Y)*source.Stride:]
+		dstRow := cur[y*w*3:]
+		for x := 0; x < w; x++ {
+			so := (work.Min.X + x - source.Rect.Min.X) * 4
+			do := x * 3
+			dstRow[do] = srcRow[so]
+			dstRow[do+1] = srcRow[so+1]
+			dstRow[do+2] = srcRow[so+2]
+		}
+	}
+
+	boxBlurH := func(src, dst []uint8, r int) {
+		win := 2*r + 1
+		for y := 0; y < h; y++ {
+			rowOff := y * w * 3
+			var sr, sg, sb int
+			for i := -r; i <= r; i++ {
+				cx := max(0, min(w-1, i))
+				o := rowOff + cx*3
+				sr += int(src[o])
+				sg += int(src[o+1])
+				sb += int(src[o+2])
+			}
+			for x := 0; x < w; x++ {
+				do := rowOff + x*3
+				dst[do] = uint8(sr / win)
+				dst[do+1] = uint8(sg / win)
+				dst[do+2] = uint8(sb / win)
+				addX := min(w-1, x+r+1)
+				subX := max(0, x-r)
+				ao := rowOff + addX*3
+				so := rowOff + subX*3
+				sr += int(src[ao]) - int(src[so])
+				sg += int(src[ao+1]) - int(src[so+1])
+				sb += int(src[ao+2]) - int(src[so+2])
+			}
+		}
+	}
+	boxBlurV := func(src, dst []uint8, r int) {
+		win := 2*r + 1
+		for x := 0; x < w; x++ {
+			var sr, sg, sb int
+			for i := -r; i <= r; i++ {
+				cy := max(0, min(h-1, i))
+				o := (cy*w + x) * 3
+				sr += int(src[o])
+				sg += int(src[o+1])
+				sb += int(src[o+2])
+			}
+			for y := 0; y < h; y++ {
+				do := (y*w + x) * 3
+				dst[do] = uint8(sr / win)
+				dst[do+1] = uint8(sg / win)
+				dst[do+2] = uint8(sb / win)
+				addY := min(h-1, y+r+1)
+				subY := max(0, y-r)
+				ao := (addY*w + x) * 3
+				so := (subY*w + x) * 3
+				sr += int(src[ao]) - int(src[so])
+				sg += int(src[ao+1]) - int(src[so+1])
+				sb += int(src[ao+2]) - int(src[so+2])
+			}
+		}
+	}
+
+	// 3 passes converge cleanly to a Gaussian profile.
+	for range 3 {
+		boxBlurH(cur, tmp, radius)
+		boxBlurV(tmp, cur, radius)
+	}
+
+	for yy := dstArea.Min.Y; yy < dstArea.Max.Y; yy++ {
+		sy := yy + offset.Y - work.Min.Y
+		if sy < 0 || sy >= h {
+			continue
+		}
+		for xx := dstArea.Min.X; xx < dstArea.Max.X; xx++ {
+			sx := xx + offset.X - work.Min.X
+			if sx < 0 || sx >= w {
+				continue
+			}
+			o := (sy*w + sx) * 3
+			s.blendPixel(xx, yy, cur[o], cur[o+1], cur[o+2], 255)
 		}
 	}
 }

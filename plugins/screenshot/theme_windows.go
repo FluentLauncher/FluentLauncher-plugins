@@ -128,6 +128,13 @@ func icon(dc uintptr, name string, r image.Rectangle, c uint32) {
 		l(16, 7, 7, 16)
 		l(7, 16, 3, 17)
 		l(3, 17, 4, 13)
+	case "highlighter":
+		l(7, 12, 14, 5)
+		l(14, 5, 17, 8)
+		l(17, 8, 10, 15)
+		l(10, 15, 6, 15)
+		l(6, 15, 7, 12)
+		l(3, 17, 17, 17)
 	case "mosaic":
 		box(2, 2, 18, 18)
 		for y := 4; y < 17; y += 5 {
@@ -137,6 +144,14 @@ func icon(dc uintptr, name string, r image.Rectangle, c uint32) {
 				}
 			}
 		}
+	case "blur":
+		// Droplet / soft blur dot grid icon.
+		l(10, 3, 5, 11)
+		l(10, 3, 15, 11)
+		l(5, 11, 7, 16)
+		l(15, 11, 13, 16)
+		l(7, 16, 13, 16)
+		fill(dc, image.Rectangle{Min: p(9, 11), Max: p(11, 13)}, rgbRef(c))
 	case "text":
 		l(3, 4, 17, 4)
 		l(10, 4, 10, 17)

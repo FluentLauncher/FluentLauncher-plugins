@@ -33,6 +33,7 @@ var (
 
 type bingSession struct {
 	host      string
+	referer   string
 	ig        string
 	iid       string
 	key       string
@@ -434,6 +435,15 @@ func (e *EdgeTranslator) fetchBingSession(ctx context.Context, host string) (*bi
 		return nil, err
 	}
 	html := string(body)
+	// A regional translator page may redirect to another Bing origin. Posting
+	// to the original host would turn the form into a GET on a 301/302.
+	page := resp.Request.URL
+	if page.Scheme != req.URL.Scheme || !strings.EqualFold(page.Host, req.URL.Host) {
+		if page.Scheme != "https" || (page.Host != "www.bing.com" && page.Host != "cn.bing.com") {
+			return nil, errors.New("Bing 翻译会话重定向到了未知站点")
+		}
+		host = page.Scheme + "://" + page.Host
+	}
 
 	igMatch := reBingIG.FindStringSubmatch(html)
 	abuseMatch := reBingAbuse.FindStringSubmatch(html)
@@ -447,6 +457,7 @@ func (e *EdgeTranslator) fetchBingSession(ctx context.Context, host string) (*bi
 
 	return &bingSession{
 		host:      host,
+		referer:   page.String(),
 		ig:        igMatch[1],
 		iid:       iid,
 		key:       abuseMatch[1],
@@ -473,7 +484,7 @@ func (e *EdgeTranslator) doBingTranslate(ctx context.Context, sess *bingSession,
 	}
 	req.Header.Set("User-Agent", edgeBrowserUA)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Referer", sess.host+"/translator")
+	req.Header.Set("Referer", sess.referer)
 	req.Header.Set("Origin", sess.host)
 
 	resp, err := e.httpClient().Do(req)

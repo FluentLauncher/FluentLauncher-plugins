@@ -3,6 +3,7 @@ package translate
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -86,6 +87,40 @@ func TestEdgeBingFreeAndTokenCaching(t *testing.T) {
 	}
 	if hits := pageHits.Load(); hits != 1 {
 		t.Fatalf("expected /translator to be fetched once (cached token), got %d", hits)
+	}
+}
+
+type bingRedirectTransport struct{ t *testing.T }
+
+func (b bingRedirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	const page = "https://www.bing.com/translator?mkt=zh-CN"
+	res := &http.Response{Request: req, Header: make(http.Header), StatusCode: http.StatusOK, Body: http.NoBody}
+	switch {
+	case req.URL.String() == "https://cn.bing.com/translator":
+		res.StatusCode = http.StatusMovedPermanently
+		res.Header.Set("Location", page)
+	case req.URL.String() == page:
+		res.Body = io.NopCloser(strings.NewReader(`IG:"TESTIG",params_AbusePreventionHelper = [1700000000,"tok",3600000]`))
+	case req.URL.Host == "www.bing.com" && req.URL.Path == "/ttranslatev3":
+		defer req.Body.Close()
+		if req.Method != "POST" || req.Referer() != page || req.Header.Get("Origin") != "https://www.bing.com" || req.FormValue("text") != "名单" {
+			b.t.Error("translation form did not follow the final session origin")
+		}
+		res.Body = io.NopCloser(strings.NewReader(`[{"translations":[{"text":"list","to":"en"}]}]`))
+	default:
+		return nil, errors.New("unexpected Bing request: " + req.URL.Host + req.URL.Path)
+	}
+	return res, nil
+}
+
+func TestBingPostsToRedirectedSessionOrigin(t *testing.T) {
+	tr := NewEdgeTranslator()
+	tr.BingHosts = []string{"https://cn.bing.com"}
+	tr.EdgeAuthURL = ""
+	tr.Client.Transport = bingRedirectTransport{t}
+	entry, err := tr.Translate(t.Context(), Request{Text: "名单"})
+	if err != nil || entry.Translation != "list" {
+		t.Fatalf("Bing result: %+v, %v", entry, err)
 	}
 }
 

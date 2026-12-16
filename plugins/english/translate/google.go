@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"time"
 )
 
 const defaultGoogleGTXEndpoint = "https://translate.googleapis.com/translate_a/single"
@@ -27,7 +26,7 @@ type GoogleTranslator struct {
 func NewGoogleTranslator() *GoogleTranslator {
 	return &GoogleTranslator{
 		Endpoint: defaultGoogleGTXEndpoint,
-		Client:   SharedHTTPClient(8 * time.Second),
+		Client:   googleHTTPClient(),
 	}
 }
 
@@ -49,7 +48,7 @@ func (g *GoogleTranslator) Translate(ctx context.Context, req Request) (*RichEnt
 	}
 	client := g.Client
 	if client == nil {
-		client = SharedHTTPClient(8 * time.Second)
+		client = googleHTTPClient()
 	}
 
 	params := url.Values{}

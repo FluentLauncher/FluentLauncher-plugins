@@ -253,9 +253,11 @@ func (s *scrollWindow) collect(ctx context.Context, builder *stitcher) {
 		builder = newStitcher(first)
 	}
 	s.updateLive(builder, "滚动页面，内容会自动拼接")
-	ticker := time.NewTicker(140 * time.Millisecond)
+	ticker := time.NewTicker(40 * time.Millisecond)
 	defer ticker.Stop()
-	var pending *image.RGBA
+	var previous *image.RGBA
+	var lastPreview time.Time
+	previewPending := false
 	status := "采集完成"
 collection:
 	for {
@@ -268,7 +270,7 @@ collection:
 		case <-ticker.C:
 		}
 		if s.paused.Load() {
-			pending = nil
+			previous = nil
 			continue
 		}
 		frame, err := s.capture(ctx)
@@ -280,30 +282,28 @@ collection:
 			break
 		}
 		if s.paused.Load() {
-			pending = nil
+			previous = nil
 			continue
 		}
-		// Wait for two settled samples instead of stitching animation frames.
-		// A still page stays live until the user chooses Finish.
-		if pending == nil || frameDifference(pending, frame) >= 0.7 {
-			pending = frame
-			continue
-		}
-		pending = nil
-		added, err := builder.add(frame)
+		// Check moving samples too. Waiting for a pause can skip an entire
+		// viewport, losing every usable overlap in a continuous drag.
+		settled := previous != nil && frameDifference(previous, frame) < 0.7
+		added, err := builder.addViewport(previous, frame, settled)
+		previous = frame
 		if errors.Is(err, errLongLimit) {
 			status = err.Error()
 			break
 		}
-		if err != nil {
+		previewPending = previewPending || added
+		if previewPending && (settled || time.Since(lastPreview) >= 120*time.Millisecond) {
+			s.updateLive(builder, "已拼接 · 继续滚动页面，完成后点完成")
+			lastPreview = time.Now()
+			previewPending = false
+		}
+		if err != nil && settled {
 			s.publishStatus("未找到重叠，请稍回滚后重试")
-			continue
 		}
-		if !added {
-			continue
-		}
-		s.updateLive(builder, "已拼接 · 继续滚动页面，完成后点完成")
-		if builder.frames >= 80 {
+		if builder.frames >= maxLongFrames {
 			status = "达到 80 帧上限，已保留当前结果"
 			break
 		}
@@ -313,12 +313,12 @@ collection:
 	}
 	// Include the last settled viewport even if Finish was clicked between two
 	// polling ticks. Cancellation/close still discards without further sampling.
-	if s.finishRequested.Load() && builder.frames < 80 {
+	if s.finishRequested.Load() && builder.frames < maxLongFrames {
 		finalCtx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 		last, err := s.capture(finalCtx)
 		if err == nil && waitScroll(finalCtx, 90*time.Millisecond) && !s.discard.Load() {
 			if next, err := s.capture(finalCtx); err == nil && frameDifference(last, next) < 0.7 {
-				if _, err := builder.add(next); err != nil {
+				if _, err := builder.addViewport(previous, next, true); err != nil {
 					status = "已保留结果，最后一屏未找到可靠重叠"
 				}
 			}
@@ -375,7 +375,7 @@ func (s *scrollWindow) resume() {
 	if s.busy || !s.preview {
 		return
 	}
-	if s.frames >= 80 || s.height >= maxLongHeight || s.result.Rect.Dx() > maxLongPixels/s.height {
+	if s.frames >= maxLongFrames || s.height >= maxLongHeight || s.result.Rect.Dx() > maxLongPixels/s.height {
 		s.d.report(s.hwnd, errLongLimit)
 		return
 	}

@@ -305,6 +305,17 @@ func TestNativeLongScrollCaptureAndPreview(t *testing.T) {
 	s.activate(0)
 	await(func() bool { return s.height == height+offset })
 	userWheels := 1
+	// Keep moving past a full viewport without waiting for any two samples
+	// to settle. Only adjacent viewports have enough overlap to stitch.
+	for range 5 {
+		call(user32, "SendMessageW", fixture, wmMouseWheel, uintptr(uint32(uint16(65416))<<16), 0)
+		userWheels++
+		for end := time.Now().Add(100 * time.Millisecond); time.Now().Before(end); {
+			pumpLongMessages()
+			time.Sleep(2 * time.Millisecond)
+		}
+	}
+	await(func() bool { return s.height == height+offset })
 	for offset < content.Rect.Dy()-(height-header-footer) {
 		call(user32, "SendMessageW", fixture, wmMouseWheel, uintptr(uint32(uint16(65416))<<16), 0)
 		userWheels++

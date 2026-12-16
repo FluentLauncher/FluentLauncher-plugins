@@ -77,6 +77,54 @@ func TestLongStitchPreservesPixelsAndFixedBarsOnce(t *testing.T) {
 	}
 }
 
+func TestLongStitchNarrowOverlap(t *testing.T) {
+	const height, header, footer = 720, 36, 28
+	content := scrollFixture(160, 2000)
+	first := fixtureViewport(content, 0, height, header, footer)
+	// A fast page move leaves just 32 unique rows between the fixed bars.
+	shift := height - header - footer - 32
+	s := newStitcher(first)
+	added, err := s.add(fixtureViewport(content, shift, height, header, footer))
+	if err != nil || !added {
+		t.Fatalf("short overlap lost: %v", err)
+	}
+	got := s.result()
+	if got.Rect.Dy() != height+shift || !bytes.Equal(got.Pix[header*got.Stride:(got.Rect.Dy()-footer)*got.Stride], content.Pix[:(height+shift-header-footer)*content.Stride]) {
+		t.Fatal("fast scroll skipped or duplicated rows")
+	}
+}
+
+func TestLongStitchAcceleratingDrag(t *testing.T) {
+	content := scrollFixture(96, 1400)
+	viewport := func(offset int) *image.RGBA { return fixtureViewport(content, offset, 240, 24, 18) }
+	s := newStitcher(viewport(0))
+	var previous *image.RGBA
+	for offset := 1; offset <= 100; offset++ {
+		frame := viewport(offset)
+		if _, err := s.addViewport(previous, frame, false); err != nil {
+			t.Fatal(err)
+		}
+		previous = frame
+	}
+	if s.frames != 2 || s.height != 300 {
+		t.Fatalf("small movements consumed %d frames, height %d", s.frames, s.height)
+	}
+	// The 100px sample is needed to connect 60 to 265 on immediate Finish.
+	if ok, err := s.addViewport(previous, viewport(800), true); ok || err == nil || s.height != 300 {
+		t.Fatal("failed second join changed the partial result")
+	}
+	if ok, err := s.addViewport(previous, viewport(265), true); !ok || err != nil || s.height != 505 {
+		t.Fatalf("lost intermediate viewport: height=%d err=%v", s.height, err)
+	}
+	tail := viewport(273)
+	if ok, err := s.addViewport(nil, tail, false); ok || err != nil {
+		t.Fatal("moving tail should be deferred", err)
+	}
+	if ok, err := s.addViewport(tail, tail, true); !ok || err != nil || s.height != 513 {
+		t.Fatal("lost settled tail", err)
+	}
+}
+
 func TestLongStitchRejectsJumpAndPreservesPartial(t *testing.T) {
 	content := scrollFixture(96, 1800)
 	s := newStitcher(fixtureViewport(content, 0, 240, 20, 15))

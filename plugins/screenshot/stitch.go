@@ -18,6 +18,7 @@ var (
 
 const maxLongPixels = 32_000_000
 const maxLongHeight = 30_000
+const maxLongFrames = 80
 
 type imagePart struct {
 	img        *image.RGBA
@@ -38,6 +39,29 @@ func newStitcher(first *image.RGBA) *stitcher {
 }
 
 func (s *stitcher) add(next *image.RGBA) (bool, error) {
+	return s.addSample(next, true)
+}
+
+// A small step skipped during a drag may be the only link to a later, much
+// larger step. add builds a fresh slice of parts, so a failed second join
+// leaves the last good image and frame budget intact.
+func (s *stitcher) addViewport(previous, next *image.RGBA, settled bool) (bool, error) {
+	added, err := s.addSample(next, settled)
+	if err != errNoOverlap || previous == nil || previous == s.last || s.frames+2 > maxLongFrames {
+		return added, err
+	}
+	trial := *s
+	if ok, _ := trial.add(previous); !ok {
+		return false, err
+	}
+	if ok, joinErr := trial.add(next); !ok {
+		return false, joinErr
+	}
+	*s = trial
+	return true, nil
+}
+
+func (s *stitcher) addSample(next *image.RGBA, settled bool) (bool, error) {
 	if next.Bounds().Size() != s.last.Bounds().Size() {
 		return false, errors.New("采集区域尺寸发生变化，请重新开始")
 	}
@@ -47,6 +71,11 @@ func (s *stitcher) add(next *image.RGBA) (bool, error) {
 	match, err := findOverlap(s.last, next)
 	if err != nil {
 		return false, err
+	}
+	// Accumulate small movements against the last retained viewport so smooth
+	// scrolling doesn't exhaust the frame budget. Always keep a settled tail.
+	if !settled && match.shift < next.Rect.Dy()/4 {
+		return false, nil
 	}
 	newHeight := s.height + match.shift
 	if newHeight > maxLongHeight || newHeight > maxLongPixels/next.Rect.Dx() {
@@ -253,7 +282,7 @@ func reliableSeam(a, b *image.RGBA, m *overlap) bool {
 
 func findOverlap(a, b *image.RGBA) (overlap, error) {
 	h := a.Rect.Dy()
-	minimum := max(24, h/12)
+	minimum := max(16, h/32)
 	if h < 48 {
 		return overlap{}, errors.New("长截图选区过矮，请至少选择 48 像素高的内容区域")
 	}
@@ -313,6 +342,11 @@ func findOverlap(a, b *image.RGBA) (overlap, error) {
 	var matches []overlap
 	for _, candidate := range candidates {
 		m := evaluateShift(a, b, candidate.shift)
+		// Short overlaps need independent, textured row matches. Blank lines
+		// and approximate candidates alone cannot establish a large scroll.
+		if m.end-m.start < max(24, h/12) && (candidate.votes < 12 || m.hits < 12) {
+			continue
+		}
 		if m.end-m.start >= minimum && m.hits >= 4 && reliableSeam(a, b, &m) {
 			matches = append(matches, m)
 		}

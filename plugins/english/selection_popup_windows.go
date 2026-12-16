@@ -26,7 +26,8 @@ const (
 	selWmEraseBkgnd    = 0x0014
 	selWmTimer         = 0x0113
 	selWmKeyDown       = 0x0100
-	selWmNCHitTest     = 0x0084
+	selWmMouseActivate = 0x0021
+	selMaNoActivate    = 3 // MA_NOACTIVATE delivers the click without taking focus.
 	selWmNCLButtonDown = 0x00A1
 	selWmDestroy       = 0x0002
 	selWmAppTask       = 0x8000 + 21
@@ -72,6 +73,7 @@ var (
 	selShcore   = windows.NewLazySystemDLL("shcore.dll")
 
 	procSelRegisterClassExW      = selUser32.NewProc("RegisterClassExW")
+	procSelSetThreadDpiAwareness = selUser32.NewProc("SetThreadDpiAwarenessContext")
 	procSelCreateWindowExW       = selUser32.NewProc("CreateWindowExW")
 	procSelDestroyWindow         = selUser32.NewProc("DestroyWindow")
 	procSelShowWindow            = selUser32.NewProc("ShowWindow")
@@ -221,18 +223,19 @@ type screenSelectionController struct {
 	mu        sync.Mutex
 	tasks     []func()
 	ready     chan struct{}
-	closed    atomic.Bool
+	closed    bool
 	enabled   atomic.Bool
 	autoPopup atomic.Bool
 	selfPID   uint32
 
-	cb        selectionCallbacks
-	lang      langCode
-	theme     pluginsdk.Theme
-	msgHwnd   uintptr
-	badgeHwnd uintptr
-	cardHwnd  uintptr
-	hook      uintptr
+	cb          selectionCallbacks
+	captureText func() string
+	lang        langCode
+	theme       pluginsdk.Theme
+	msgHwnd     uintptr
+	badgeHwnd   uintptr
+	cardHwnd    uintptr
+	hook        uintptr
 
 	// Mouse tracking inside hook thread.
 	downPt     selPoint
@@ -249,12 +252,12 @@ type screenSelectionController struct {
 	cardScale    float64
 	lookupSeq    atomic.Uint64
 
-	result      selectionLookupResult
-	loading     bool
-	copyHint    bool
-	buttons     []hitButton
-	hoverBtnID  string
-	dragHeader  image.Rectangle
+	result     selectionLookupResult
+	loading    bool
+	copyHint   bool
+	buttons    []hitButton
+	hoverBtnID string
+	dragHeader image.Rectangle
 }
 
 var (
@@ -299,6 +302,8 @@ var (
 		activeSelMu.Unlock()
 		if c != nil {
 			switch msg {
+			case selWmMouseActivate:
+				return selMaNoActivate
 			case selWmEraseBkgnd:
 				return 1
 			case selWmPaint:
@@ -324,6 +329,8 @@ var (
 		activeSelMu.Unlock()
 		if c != nil {
 			switch msg {
+			case selWmMouseActivate:
+				return selMaNoActivate
 			case selWmEraseBkgnd:
 				return 1
 			case selWmPaint:
@@ -376,12 +383,13 @@ func defaultSelTheme() pluginsdk.Theme {
 
 func newScreenSelectionController(cb selectionCallbacks) *screenSelectionController {
 	c := &screenSelectionController{
-		ready:     make(chan struct{}),
-		selfPID:   windows.GetCurrentProcessId(),
-		cb:        cb,
-		lang:      langZhHans,
-		theme:     defaultSelTheme(),
-		cardScale: 1.0,
+		ready:       make(chan struct{}),
+		selfPID:     windows.GetCurrentProcessId(),
+		cb:          cb,
+		captureText: captureSelectedTextSafe,
+		lang:        langZhHans,
+		theme:       defaultSelTheme(),
+		cardScale:   1.0,
 	}
 	activeSelMu.Lock()
 	activeSelCtrl = c
@@ -452,10 +460,7 @@ func (c *screenSelectionController) ShowForText(text string, x, y int, hasPos bo
 }
 
 func (c *screenSelectionController) Close() {
-	if !c.closed.CompareAndSwap(false, true) {
-		return
-	}
-	c.post(func() {
+	c.enqueue(func() {
 		c.uninstallHook()
 		if c.badgeHwnd != 0 {
 			procSelDestroyWindow.Call(c.badgeHwnd)
@@ -469,14 +474,20 @@ func (c *screenSelectionController) Close() {
 			procSelDestroyWindow.Call(c.msgHwnd)
 			c.msgHwnd = 0
 		}
-	})
+	}, true)
 }
 
 func (c *screenSelectionController) post(fn func()) {
-	if c == nil || c.closed.Load() {
+	c.enqueue(fn, false)
+}
+
+func (c *screenSelectionController) enqueue(fn func(), closing bool) {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
 		return
 	}
-	c.mu.Lock()
+	c.closed = closing
 	c.tasks = append(c.tasks, fn)
 	hwnd := c.msgHwnd
 	c.mu.Unlock()
@@ -502,6 +513,13 @@ func (c *screenSelectionController) drainTasks() {
 func (c *screenSelectionController) runLoop() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+
+	// WH_MOUSE_LL reports physical screen coordinates. Create both popups and
+	// run WindowFromPoint on the same per-monitor aware thread as the hook.
+	previous, _, _ := procSelSetThreadDpiAwareness.Call(^uintptr(3)) // PER_MONITOR_AWARE_V2
+	if previous != 0 {
+		defer procSelSetThreadDpiAwareness.Call(previous)
+	}
 
 	hInst, _, _ := procSelGetModuleHandleW.Call(0)
 	arrow, _, _ := procSelLoadCursorW.Call(0, 32512) // IDC_ARROW
@@ -629,6 +647,7 @@ func (c *screenSelectionController) onMouseHook(wParam uintptr, ms *selMSLLHook)
 	switch wParam {
 	case selWmLButtonDown:
 		if c.isOwnPoint(ms.Pt) {
+			c.downActive = false
 			return
 		}
 		if c.badgeVisible.Load() {
@@ -707,13 +726,14 @@ func (c *screenSelectionController) showBadge(pt selPoint) {
 	}
 	work, scale := monitorWorkAndScale(pt)
 	size := int32(math.Round(34 * scale))
-	x := pt.X + int32(math.Round(10*scale))
-	y := pt.Y + int32(math.Round(14*scale))
+	gap := int32(math.Round(6 * scale))
+	x := pt.X + gap
+	y := pt.Y + gap
 	if x+size > work.Right-8 {
-		x = pt.X - size - int32(math.Round(10*scale))
+		x = pt.X - size - gap
 	}
 	if y+size > work.Bottom-8 {
-		y = pt.Y - size - int32(math.Round(12*scale))
+		y = pt.Y - size - gap
 	}
 	if x < work.Left+4 {
 		x = work.Left + 4
@@ -745,7 +765,7 @@ func (c *screenSelectionController) onBadgeClick() {
 }
 
 func (c *screenSelectionController) captureAndTranslate(pt selPoint) {
-	text := captureSelectedTextSafe()
+	text := c.captureText()
 	cleaned := normalizeClipboardText(text)
 	if cleaned == "" {
 		return

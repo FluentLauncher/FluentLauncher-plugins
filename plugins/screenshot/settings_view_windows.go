@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/FluentLauncher/FluentLauncher-plugins/sdk"
+	"golang.org/x/sys/windows"
 )
 
 const (
@@ -442,10 +443,20 @@ func (d *desktop) readPreferences() preferences {
 		return defaultPreferences()
 	}
 	if d.controller != 0 {
+		// A window callback already owns the preferences. Waiting for a posted
+		// job here would block the very message loop that must dispatch it.
+		if windows.GetCurrentThreadId() == d.uiThread {
+			return clonePreferences(d.preferences)
+		}
 		ch := make(chan preferences, 1)
 		if err := d.post(func() { ch <- clonePreferences(d.preferences) }); err == nil {
-			return <-ch
+			select {
+			case prefs := <-ch:
+				return prefs
+			case <-d.done:
+			}
 		}
+		return defaultPreferences()
 	}
 	d.settings.mu.Lock()
 	defer d.settings.mu.Unlock()
@@ -458,41 +469,39 @@ func (d *desktop) mutatePreferences(fn func(*preferences)) (preferences, error) 
 		fn(&p)
 		return p, nil
 	}
-	if d.controller != 0 {
+	if d.controller != 0 && windows.GetCurrentThreadId() != d.uiThread {
 		type result struct {
 			p   preferences
 			err error
 		}
 		ch := make(chan result, 1)
 		err := d.post(func() {
-			prev := clonePreferences(d.preferences)
-			next := clonePreferences(d.preferences)
-			fn(&next)
-			next = next.normalized()
-			if saveErr := savePreferences(next); saveErr != nil {
-				d.preferences = prev
-				ch <- result{p: prev, err: saveErr}
-				return
-			}
-			d.preferences = next
-			ch <- result{p: clonePreferences(next)}
+			p, err := d.applyPreferences(fn)
+			ch <- result{p: p, err: err}
 		})
 		if err != nil {
 			return d.readPreferences(), err
 		}
-		res := <-ch
-		return res.p, res.err
+		select {
+		case res := <-ch:
+			return res.p, res.err
+		case <-d.done:
+			return defaultPreferences(), fmt.Errorf("截图插件已关闭")
+		}
 	}
+	if d.controller == 0 {
+		d.settings.mu.Lock()
+		defer d.settings.mu.Unlock()
+	}
+	return d.applyPreferences(fn)
+}
 
-	d.settings.mu.Lock()
-	defer d.settings.mu.Unlock()
-	prev := clonePreferences(d.preferences)
+func (d *desktop) applyPreferences(fn func(*preferences)) (preferences, error) {
 	next := clonePreferences(d.preferences)
 	fn(&next)
 	next = next.normalized()
 	if saveErr := savePreferences(next); saveErr != nil {
-		d.preferences = prev
-		return prev, saveErr
+		return clonePreferences(d.preferences), saveErr
 	}
 	d.preferences = next
 	return clonePreferences(next), nil

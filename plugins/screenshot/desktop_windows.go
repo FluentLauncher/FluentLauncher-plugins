@@ -19,6 +19,7 @@ import (
 
 type desktop struct {
 	controller  uintptr
+	uiThread    uint32
 	jobs        chan func()
 	done        chan struct{}
 	active      atomic.Int32
@@ -44,6 +45,7 @@ type desktop struct {
 	// Tests replace the recognizer and both directions of the user's clipboard.
 	ocr         func(*image.RGBA) (string, error)
 	textOut     func(string) error
+	imageOut    func(*image.RGBA) error
 	pastedImage func() (*image.RGBA, error)
 	// Tests replace the capture that follows a delay; nil captures the desktop.
 	captureAfterDelay func()
@@ -94,6 +96,7 @@ func newDesktop() (*desktop, error) {
 	call(user32, "SetProcessDpiAwarenessContext", ^uintptr(3)) // PER_MONITOR_AWARE_V2 (-4)
 	call(ole32, "OleInitialize", 0)
 	d := &desktop{jobs: make(chan func(), 64), done: make(chan struct{}), pins: make(map[uintptr]*pinWindow), preferences: loadPreferences(), theme: defaultTheme(), popups: make(map[uintptr]*popupWindow)}
+	d.uiThread = windows.GetCurrentThreadId()
 	gui = d
 	callback := windows.NewCallback(windowProcedure)
 	for _, name := range []string{"FLScreenshotController", "FLScreenshotSelection", "FLScreenshotPin", "FLScreenshotShadow", "FLScreenshotMenu", "FLScreenshotLong", "FLScreenshotOutline", "FLScreenshotRecord", "FLScreenshotMarks", "FLScreenshotDelay"} {
@@ -380,6 +383,8 @@ func (d *desktop) outputImage(img *image.RGBA, bounds image.Rectangle, quickSave
 				name := formatScreenshotFilename(prefs.FilenameTemplate, prefs.ImageFormat, time.Now())
 				err = saveImage(filepath.Join(dir, name), img, prefs.ImageFormat, prefs.JPEGQuality, true)
 			}
+		} else if d.imageOut != nil {
+			err = d.imageOut(img)
 		} else {
 			err = copyImage(d.controller, img)
 		}

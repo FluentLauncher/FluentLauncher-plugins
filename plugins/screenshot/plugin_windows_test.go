@@ -19,6 +19,57 @@ import (
 	"github.com/FluentLauncher/FluentLauncher-plugins/sdk"
 )
 
+func TestNativeSelectionDone(t *testing.T) {
+	if os.Getenv("FL_SCREENSHOT_NATIVE_TEST") != "1" {
+		t.Skip("opt-in native UI check")
+	}
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	d, err := newDesktop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer call(ole32, "OleUninitialize")
+	defer d.shutdown()
+	d.onError = func(err error) { t.Error(err) }
+	img := scrollFixture(960, 480)
+	region := image.Rect(50, 20, 700, 260)
+	want := crop(img, region)
+	var copied *image.RGBA
+	d.imageOut = func(result *image.RGBA) error {
+		copied = result
+		return nil
+	}
+	for range 2 {
+		copied = nil
+		d.capturing.Store(true)
+		if err := d.openSelection(img, img.Bounds(), false, 0); err != nil {
+			t.Fatal(err)
+		}
+		s := d.selection
+		s.selected = region
+		for i, tool := range captureTools {
+			if tool.id == "check" {
+				button := s.toolbarButtons()[i]
+				pt := button.Min.Add(button.Size().Div(2))
+				call(user32, "SendMessageW", s.hwnd, wmLButtonDown, 1, uintptr(pt.X|pt.Y<<16))
+			}
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for d.selection != nil && time.Now().Before(deadline) {
+			pumpLongMessages()
+			time.Sleep(time.Millisecond)
+		}
+		if d.selection != nil || d.capturing.Load() || d.active.Load() != 0 {
+			t.Fatal("Done did not release the selection")
+		}
+		if copied == nil || !bytes.Equal(copied.Pix, want.Pix) {
+			t.Fatal("Done did not output the selected pixels")
+		}
+	}
+}
+
 func TestQueryAndActivity(t *testing.T) {
 	d := &desktop{}
 	h := handler{d}

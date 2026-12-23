@@ -37,8 +37,7 @@ const (
 type desktopCallbacks struct {
 	onSettingToggle func(key string, value any)
 	onSettingsBatch func(updates map[string]any)
-	onOpenDashboard func()
-	onOpenSettings  func()
+	onOpenView      func(hwnd uintptr, viewID string)
 	onOpenTaskMgr   func()
 	onSampleTick    func(snap Snapshot)
 }
@@ -744,6 +743,11 @@ func (d *desktopUI) showContextMenu(hwnd uintptr) {
 	call(user32Mod, "SetForegroundWindow", owner)
 	cmd := call(user32Mod, "TrackPopupMenuEx", menu, tpmRightButton|tpmReturnCmd|tpmNonotify, uintptr(pt.X), uintptr(pt.Y), owner, 0)
 
+	// Pass the visible widget, not the hidden owner used by taskbar menus.
+	d.handleMenuCommand(hwnd, cmd)
+}
+
+func (d *desktopUI) handleMenuCommand(hwnd, cmd uintptr) {
 	notifySetting := func(key string, val any) {
 		if d.cb.onSettingToggle != nil {
 			go d.cb.onSettingToggle(key, val)
@@ -752,12 +756,12 @@ func (d *desktopUI) showContextMenu(hwnd uintptr) {
 
 	switch cmd {
 	case menuCmdOpenDashboard:
-		if d.cb.onOpenDashboard != nil {
-			go d.cb.onOpenDashboard()
+		if d.cb.onOpenView != nil {
+			go d.cb.onOpenView(hwnd, viewIDDashboard)
 		}
 	case menuCmdOpenSettings:
-		if d.cb.onOpenSettings != nil {
-			go d.cb.onOpenSettings()
+		if d.cb.onOpenView != nil {
+			go d.cb.onOpenView(hwnd, viewIDSettings)
 		}
 	case menuCmdOpenTaskMgr:
 		if d.cb.onOpenTaskMgr != nil {
@@ -889,9 +893,7 @@ func monitorWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		}
 		return 0
 	case wmLButtonDblClk:
-		if d.cb.onOpenDashboard != nil {
-			go d.cb.onOpenDashboard()
-		}
+		d.handleMenuCommand(hwnd, menuCmdOpenDashboard)
 		return 0
 	case wmRButtonUp:
 		d.showContextMenu(hwnd)

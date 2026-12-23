@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -198,8 +199,8 @@ func TestMonitorHandlerQueryCommandsAndLocaleChanged(t *testing.T) {
 	}
 
 	// Desktop callback opens native dashboard and settings views via host.
-	h.openDashboardFromDesktop()
-	h.openSettingsFromDesktop()
+	h.openViewFromDesktop(42, viewIDDashboard)
+	h.openViewFromDesktop(42, viewIDSettings)
 	host.mu.Lock()
 	openedAll := append([]string(nil), host.opened...)
 	host.mu.Unlock()
@@ -318,5 +319,79 @@ func TestMonitorDashboardAndSettingsViews(t *testing.T) {
 		SessionID: "set-1", ViewID: viewIDSettings, Type: pluginsdk.ViewEventTab, TargetID: stabFloat,
 	}); err != nil || !res.Close {
 		t.Fatalf("expected closed settings session to return Close=true, got %+v err=%v", res, err)
+	}
+}
+
+// Exercise the Win32 command dispatch with no desktop or task manager side effects.
+func TestDesktopMenuRoutesEachCommand(t *testing.T) {
+	type action struct {
+		hwnd uintptr
+		id   string
+	}
+	actions := make(chan action, 3)
+	d := desktopUI{cb: desktopCallbacks{
+		onOpenView:    func(hwnd uintptr, viewID string) { actions <- action{hwnd, viewID} },
+		onOpenTaskMgr: func() { actions <- action{0, "taskmgr"} },
+	}}
+	for _, tc := range []struct {
+		command uintptr
+		want    action
+	}{
+		{menuCmdOpenDashboard, action{42, viewIDDashboard}},
+		{menuCmdOpenSettings, action{42, viewIDSettings}},
+		{menuCmdOpenTaskMgr, action{0, "taskmgr"}},
+	} {
+		d.handleMenuCommand(42, tc.command)
+		select {
+		case got := <-actions:
+			if got != tc.want {
+				t.Fatalf("command %d = %+v, want %+v", tc.command, got, tc.want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("command %d did not dispatch", tc.command)
+		}
+	}
+}
+
+type desktopViewHost struct {
+	monitorMockHost
+	openedViews chan map[string]any
+	notices     chan pluginsdk.Notice
+}
+
+func (h *desktopViewHost) Call(ctx context.Context, method string, params, result any) error {
+	switch method {
+	case "view.open":
+		h.openedViews <- params.(map[string]any)
+		return errors.New("interaction_required")
+	case "ui.notify":
+		h.notices <- params.(pluginsdk.Notice)
+		return nil
+	default:
+		return h.monitorMockHost.Call(ctx, method, params, result)
+	}
+}
+
+func TestDesktopMenuRejectedViewReportsFailure(t *testing.T) {
+	host := &desktopViewHost{openedViews: make(chan map[string]any, 1), notices: make(chan pluginsdk.Notice, 1)}
+	h := &monitorHandler{host: host, lang: langZhHans}
+	for _, id := range []string{viewIDDashboard, viewIDSettings} {
+		h.openViewFromDesktop(42, id)
+		select {
+		case req := <-host.openedViews:
+			if req["viewId"] != id || req["detached"] != true || req["sourceWindow"] != uintptr(42) {
+				t.Fatal(req)
+			}
+		default:
+			t.Fatal("missing open request", id)
+		}
+		select {
+		case notice := <-host.notices:
+			if notice.Kind != "error" || notice.Message == "" {
+				t.Fatal(notice)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("open error was swallowed", id)
+		}
 	}
 }

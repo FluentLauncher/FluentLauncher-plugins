@@ -5,7 +5,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"os/exec"
 	"strings"
 	"sync"
@@ -46,35 +48,42 @@ func newMonitorHandler() *monitorHandler {
 	h.desktop = newDesktopUI(h.collector, desktopCallbacks{
 		onSettingToggle: h.persistSetting,
 		onSettingsBatch: h.persistSettingsBatch,
-		onOpenDashboard: h.openDashboardFromDesktop,
-		onOpenSettings:  h.openSettingsFromDesktop,
+		onOpenView:      h.openViewFromDesktop,
 		onOpenTaskMgr: func() {
-			_ = exec.Command("taskmgr.exe").Start()
+			if err := openTaskManager(); err != nil {
+				h.notifyHost("error", getStrings(h.getLang()).MenuTaskMgr, err.Error(), "monitor-taskmgr")
+			}
 		},
 		onSampleTick: h.onSampleTick,
 	})
 	return h
 }
 
-func (h *monitorHandler) openDashboardFromDesktop() {
-	host := h.getHost()
-	if host != nil && host.Supports("view.open", 1) {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		if err := pluginsdk.OpenHostView(ctx, host, viewIDDashboard, nil, true); err == nil {
-			return
-		}
+func openTaskManager() error {
+	cmd := exec.Command("taskmgr.exe")
+	if err := cmd.Start(); err != nil {
+		return err
 	}
-	_ = exec.Command("taskmgr.exe").Start()
+	return cmd.Process.Release()
 }
 
-func (h *monitorHandler) openSettingsFromDesktop() {
+func (h *monitorHandler) openViewFromDesktop(hwnd uintptr, viewID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
 	host := h.getHost()
+	str := getStrings(h.getLang())
 	if host != nil && host.Supports("view.open", 1) {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_ = pluginsdk.OpenHostView(ctx, host, viewIDSettings, nil, true)
+		err := pluginsdk.OpenDesktopView(ctx, host, viewID, hwnd)
+		if err == nil {
+			return
+		}
+		log.Printf("open monitor %s from desktop: %v", viewID, err)
 	}
+	title := str.MenuDashboard
+	if viewID == viewIDSettings {
+		title = str.MenuSettings
+	}
+	h.notifyHost("error", title, str.MenuViewFailed, "monitor-view-"+viewID)
 }
 
 func (h *monitorHandler) Close() {
@@ -653,7 +662,7 @@ func (h *monitorHandler) Execute(ctx context.Context, req pluginsdk.ExecuteReque
 	case "cycle-style":
 		h.cycleFloatStyle()
 	case "open-taskmgr":
-		return exec.Command("taskmgr.exe").Start()
+		return openTaskManager()
 	case "install-driver":
 		h.startInstallPawnIO()
 	case "uninstall-driver":
@@ -686,7 +695,7 @@ func (h *monitorHandler) ExecuteCommand(ctx context.Context, req pluginsdk.Execu
 		if host := h.getHost(); host != nil && host.Supports("view.open", 1) {
 			return pluginsdk.OpenHostView(ctx, host, viewIDDashboard, nil, true)
 		}
-		return exec.Command("taskmgr.exe").Start()
+		return errors.New(str.MenuViewFailed)
 	default:
 		return fmt.Errorf("unknown command %q", req.CommandID)
 	}

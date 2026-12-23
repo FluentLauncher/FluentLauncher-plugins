@@ -275,6 +275,17 @@ func OpenHostView(ctx context.Context, host Host, viewID string, params map[stri
 	}, nil)
 }
 
+// OpenDesktopView opens a detached view from a native widget menu or double
+// click. Pass the visible source HWND, including for a taskbar child window.
+func OpenDesktopView(ctx context.Context, host Host, viewID string, sourceWindow uintptr) error {
+	if host == nil || sourceWindow == 0 {
+		return errors.New("desktop views require a host and a source window")
+	}
+	return host.Call(ctx, "view.open", map[string]any{
+		"viewId": viewID, "detached": true, "sourceWindow": sourceWindow,
+	}, nil)
+}
+
 // UpdateHostView pushes an updated ViewModel asynchronously to an open host view session.
 func UpdateHostView(ctx context.Context, host Host, sessionID string, view ViewModel) error {
 	if host == nil {

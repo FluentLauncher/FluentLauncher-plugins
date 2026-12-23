@@ -154,8 +154,7 @@ func (v *viewManager) handleEvent(ctx context.Context, event pluginsdk.ViewEvent
 			return v.renderSession(event.SessionID), nil
 		case "open-taskmgr":
 			v.mu.Unlock()
-			_ = exec.Command("taskmgr.exe").Start()
-			return pluginsdk.ViewEventResult{}, nil
+			return pluginsdk.ViewEventResult{}, openTaskManager()
 		case "open-resmon":
 			v.mu.Unlock()
 			_ = exec.Command("perfmon.exe", "/res").Start()

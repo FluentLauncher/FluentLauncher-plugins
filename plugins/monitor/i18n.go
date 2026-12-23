@@ -53,6 +53,7 @@ type uiStrings struct {
 	MenuDashboard       string
 	MenuSettings        string
 	MenuTaskMgr         string
+	MenuViewFailed      string
 	MenuStyleCard       string
 	MenuStyleCompact    string
 	MenuStyleGraph      string
@@ -147,6 +148,7 @@ func getStrings(lang langCode) uiStrings {
 			MenuDashboard:       "Open Monitor Dashboard",
 			MenuSettings:        "Monitor Settings…",
 			MenuTaskMgr:         "Open Task Manager",
+			MenuViewFailed:      "Could not open the monitor view. Try again or update FluentLauncher.",
 			MenuStyleCard:       "Style: Modern Card",
 			MenuStyleCompact:    "Style: Compact Pill",
 			MenuStyleGraph:      "Style: Sparkline Graph",
@@ -235,6 +237,7 @@ func getStrings(lang langCode) uiStrings {
 			MenuDashboard:       "開啟系統監控面板",
 			MenuSettings:        "監控設定…",
 			MenuTaskMgr:         "開啟工作管理員",
+			MenuViewFailed:      "無法開啟監控視窗，請重試或更新 FluentLauncher。",
 			MenuStyleCard:       "風格：現代卡片",
 			MenuStyleCompact:    "風格：極簡膠囊",
 			MenuStyleGraph:      "風格：折線儀表",
@@ -323,6 +326,7 @@ func getStrings(lang langCode) uiStrings {
 			MenuDashboard:       "打开系统监控面板",
 			MenuSettings:        "监控设置…",
 			MenuTaskMgr:         "打开任务管理器",
+			MenuViewFailed:      "无法打开监控窗口，请重试或更新 FluentLauncher。",
 			MenuStyleCard:       "风格：现代卡片",
 			MenuStyleCompact:    "风格：极简胶囊",
 			MenuStyleGraph:      "风格：折线仪表",

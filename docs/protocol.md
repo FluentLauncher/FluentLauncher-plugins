@@ -135,6 +135,8 @@ Manifest 可选 icon（包内 PNG）、author、homepage、usage、settings、`s
 
 插件声明 `view.open` / `view.update` / `view.close` 后，可通过 `pluginsdk.OpenHostView`、`UpdateHostView`、`CloseHostView` 主动打开、流式更新或关闭视图会话。
 
+常驻插件的原生菜单和双击事件使用 `pluginsdk.OpenDesktopView(ctx, host, viewID, hwnd)`。传入实际可见的悬浮窗或任务栏子窗口句柄，宿主根据调用进程、窗口归属与近期输入校验这一次打开独立视图的请求。插件须声明 `backgroundStartup: true` 与 `view.open`，并在请求失败时提示用户。普通命令仍使用 `OpenHostView`。
+
 ### 布局、控件与内置图标
 
 - **布局（`ViewModel.Layout`）**：`list-detail`、`split-io`、`card`

@@ -9,10 +9,7 @@
   "keywords": [
     "moyu",
     "my",
-    "摸鱼",
-    "下班",
-    "小说",
-    "热榜"
+    "摸鱼"
   ],
   "permissions": [
     "network"
@@ -344,6 +341,22 @@
       "title": "浮窗鼠标穿透",
       "type": "bool",
       "default": false
+    },
+    {
+      "id": "enableSearchResults",
+      "group": "浮窗与隐蔽",
+      "title": "在搜索框显示摸鱼结果",
+      "description": "关闭后搜索框不展示任何摸鱼条目，仅通过全局快捷键与独立窗口使用",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "compactSearchResults",
+      "group": "浮窗与隐蔽",
+      "title": "精简搜索框摸鱼结果",
+      "description": "开启时仅显示核心 2 条入口（其余收纳在动作菜单），关闭后展开全部快捷项",
+      "type": "bool",
+      "default": true
     },
     {
       "id": "taskbarWidth",

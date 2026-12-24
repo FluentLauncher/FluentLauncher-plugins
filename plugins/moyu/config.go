@@ -32,21 +32,23 @@ type Config struct {
 	WorkDaysPerMonth float64 `json:"workDaysPerMonth"`
 	ShowSalary       bool    `json:"showSalary"`
 
-	ShowFloat          bool    `json:"showFloat"`
-	ShowTaskbar        bool    `json:"showTaskbar"`
-	FloatMode          string  `json:"floatMode"`
-	FloatStyle         string  `json:"floatStyle"`
-	FloatWidth         int     `json:"floatWidth"`
-	FloatLines         int     `json:"floatLines"`
-	FloatFontSize      int     `json:"floatFontSize"`
-	Opacity            float64 `json:"opacity"`
-	FadeOnLeave        bool    `json:"fadeOnLeave"`
-	IdleOpacity        float64 `json:"idleOpacity"`
-	ExcludeFromCapture bool    `json:"excludeFromCapture"`
-	AutoHideMeeting    bool    `json:"autoHideMeeting"`
-	BossRestoreHub     bool    `json:"bossRestoreHub"`
-	LockPosition       bool    `json:"lockPosition"`
-	ClickThrough       bool    `json:"clickThrough"`
+	ShowFloat            bool    `json:"showFloat"`
+	ShowTaskbar          bool    `json:"showTaskbar"`
+	FloatMode            string  `json:"floatMode"`
+	FloatStyle           string  `json:"floatStyle"`
+	FloatWidth           int     `json:"floatWidth"`
+	FloatLines           int     `json:"floatLines"`
+	FloatFontSize        int     `json:"floatFontSize"`
+	Opacity              float64 `json:"opacity"`
+	FadeOnLeave          bool    `json:"fadeOnLeave"`
+	IdleOpacity          float64 `json:"idleOpacity"`
+	ExcludeFromCapture   bool    `json:"excludeFromCapture"`
+	AutoHideMeeting      bool    `json:"autoHideMeeting"`
+	BossRestoreHub       bool    `json:"bossRestoreHub"`
+	LockPosition         bool    `json:"lockPosition"`
+	ClickThrough         bool    `json:"clickThrough"`
+	EnableSearchResults  bool    `json:"enableSearchResults"`
+	CompactSearchResults bool    `json:"compactSearchResults"`
 
 	TaskbarWidth    int `json:"taskbarWidth"`
 	TaskbarFontSize int `json:"taskbarFontSize"`
@@ -75,21 +77,23 @@ func DefaultConfig() Config {
 		WorkDaysPerMonth: 21.75,
 		ShowSalary:       true,
 
-		ShowFloat:          false,
-		ShowTaskbar:        false,
-		FloatMode:          floatModeReader,
-		FloatStyle:         floatStyleCodeLog,
-		FloatWidth:         480,
-		FloatLines:         1,
-		FloatFontSize:      13,
-		Opacity:            0.82,
-		FadeOnLeave:        true,
-		IdleOpacity:        0.22,
-		ExcludeFromCapture: true,
-		AutoHideMeeting:    true,
-		BossRestoreHub:     true,
-		LockPosition:       false,
-		ClickThrough:       false,
+		ShowFloat:            false,
+		ShowTaskbar:          false,
+		FloatMode:            floatModeReader,
+		FloatStyle:           floatStyleCodeLog,
+		FloatWidth:           480,
+		FloatLines:           1,
+		FloatFontSize:        13,
+		Opacity:              0.82,
+		FadeOnLeave:          true,
+		IdleOpacity:          0.22,
+		ExcludeFromCapture:   true,
+		AutoHideMeeting:      true,
+		BossRestoreHub:       true,
+		LockPosition:         false,
+		ClickThrough:         false,
+		EnableSearchResults:  true,
+		CompactSearchResults: true,
 
 		TaskbarWidth:    240,
 		TaskbarFontSize: 11,
@@ -182,6 +186,8 @@ func ParseConfig(raw map[string]json.RawMessage) Config {
 	readBool("bossRestoreHub", &cfg.BossRestoreHub)
 	readBool("lockPosition", &cfg.LockPosition)
 	readBool("clickThrough", &cfg.ClickThrough)
+	readBool("enableSearchResults", &cfg.EnableSearchResults)
+	readBool("compactSearchResults", &cfg.CompactSearchResults)
 
 	readInt("taskbarWidth", &cfg.TaskbarWidth)
 	readInt("taskbarFontSize", &cfg.TaskbarFontSize)
@@ -255,41 +261,43 @@ func (c Config) Normalize() Config {
 
 func (c Config) ToSettingsMap() map[string]any {
 	return map[string]any{
-		"workStart":           c.WorkStart,
-		"workEnd":             c.WorkEnd,
-		"lunchStart":          c.LunchStart,
-		"lunchEnd":            c.LunchEnd,
-		"workSchedule":        c.WorkSchedule,
-		"payDay":              c.PayDay,
-		"monthlySalary":       c.MonthlySalary,
-		"workDaysPerMonth":    c.WorkDaysPerMonth,
-		"showSalary":          c.ShowSalary,
-		"showFloat":           c.ShowFloat,
-		"showTaskbar":         c.ShowTaskbar,
-		"floatMode":           c.FloatMode,
-		"floatStyle":          c.FloatStyle,
-		"floatWidth":          c.FloatWidth,
-		"floatLines":          c.FloatLines,
-		"floatFontSize":       c.FloatFontSize,
-		"opacity":             c.Opacity,
-		"fadeOnLeave":         c.FadeOnLeave,
-		"idleOpacity":         c.IdleOpacity,
-		"excludeFromCapture":  c.ExcludeFromCapture,
-		"autoHideMeeting":     c.AutoHideMeeting,
-		"bossRestoreHub":      c.BossRestoreHub,
-		"lockPosition":        c.LockPosition,
-		"clickThrough":        c.ClickThrough,
-		"taskbarWidth":        c.TaskbarWidth,
-		"taskbarFontSize":     c.TaskbarFontSize,
-		"taskbarOffsetX":      c.TaskbarOffsetX,
-		"readerCharsPerPage":  c.ReaderCharsPerPage,
-		"readerAutoScrollSec": c.ReaderAutoScrollSec,
-		"readerTextColor":     c.ReaderTextColor,
-		"enableNetworkFeeds":  c.EnableNetworkFeeds,
-		"customRssUrls":       c.CustomRssURLs,
-		"waterReminderMin":    c.WaterReminderMin,
-		"standReminderMin":    c.StandReminderMin,
-		"offWorkAlertMin":     c.OffWorkAlertMin,
+		"workStart":            c.WorkStart,
+		"workEnd":              c.WorkEnd,
+		"lunchStart":           c.LunchStart,
+		"lunchEnd":             c.LunchEnd,
+		"workSchedule":         c.WorkSchedule,
+		"payDay":               c.PayDay,
+		"monthlySalary":        c.MonthlySalary,
+		"workDaysPerMonth":     c.WorkDaysPerMonth,
+		"showSalary":           c.ShowSalary,
+		"showFloat":            c.ShowFloat,
+		"showTaskbar":          c.ShowTaskbar,
+		"floatMode":            c.FloatMode,
+		"floatStyle":           c.FloatStyle,
+		"floatWidth":           c.FloatWidth,
+		"floatLines":           c.FloatLines,
+		"floatFontSize":        c.FloatFontSize,
+		"opacity":              c.Opacity,
+		"fadeOnLeave":          c.FadeOnLeave,
+		"idleOpacity":          c.IdleOpacity,
+		"excludeFromCapture":   c.ExcludeFromCapture,
+		"autoHideMeeting":      c.AutoHideMeeting,
+		"bossRestoreHub":       c.BossRestoreHub,
+		"lockPosition":         c.LockPosition,
+		"clickThrough":         c.ClickThrough,
+		"enableSearchResults":  c.EnableSearchResults,
+		"compactSearchResults": c.CompactSearchResults,
+		"taskbarWidth":         c.TaskbarWidth,
+		"taskbarFontSize":      c.TaskbarFontSize,
+		"taskbarOffsetX":       c.TaskbarOffsetX,
+		"readerCharsPerPage":   c.ReaderCharsPerPage,
+		"readerAutoScrollSec":  c.ReaderAutoScrollSec,
+		"readerTextColor":      c.ReaderTextColor,
+		"enableNetworkFeeds":   c.EnableNetworkFeeds,
+		"customRssUrls":        c.CustomRssURLs,
+		"waterReminderMin":     c.WaterReminderMin,
+		"standReminderMin":     c.StandReminderMin,
+		"offWorkAlertMin":      c.OffWorkAlertMin,
 	}
 }
 

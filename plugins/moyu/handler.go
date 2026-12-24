@@ -802,6 +802,9 @@ func (h *moyuHandler) Query(ctx context.Context, q pluginsdk.Query) ([]pluginsdk
 	}
 	now := time.Now()
 	cfg := h.getConfig()
+	if !cfg.EnableSearchResults {
+		return []pluginsdk.Result{}, nil
+	}
 	lang := h.getLang()
 	snap := h.dashboard.Snapshot(now, cfg, lang)
 	calendar := h.dashboard.FormatCopyableCalendar(snap, cfg, lang)
@@ -811,6 +814,7 @@ func (h *moyuHandler) Query(ctx context.Context, q pluginsdk.Query) ([]pluginsdk
 	type queryEntry struct {
 		result   pluginsdk.Result
 		keywords string
+		core     bool
 	}
 
 	countdownTitle := fmt.Sprintf("%s · %s", snap.PhaseLabel, formatShortDuration(snap.OffWorkRemaining))
@@ -854,6 +858,7 @@ func (h *moyuHandler) Query(ctx context.Context, q pluginsdk.Query) ([]pluginsdk
 
 	entries := []queryEntry{
 		{
+			core:     true,
 			keywords: "countdown dashboard calendar salary offwork 摸鱼 下班 倒计时 薪资 看板 日历 带薪",
 			result: pluginsdk.Result{
 				ID:          "countdown",
@@ -862,12 +867,16 @@ func (h *moyuHandler) Query(ctx context.Context, q pluginsdk.Query) ([]pluginsdk
 				PreviewText: calendar,
 				Actions: []pluginsdk.Action{
 					pluginsdk.NewOpenViewAction("open-hub", tr(lang, "打开摸鱼独立面板", "開啟摸魚獨立面板", "Open Moyu Hub"), viewIDHub, map[string]string{"tab": hubTabDashboard}, true),
+					{ID: "toggle-float", Title: floatTitle, Kind: pluginsdk.KindInvoke},
+					{ID: "boss-key", Title: bossTitle, Kind: pluginsdk.KindInvoke},
 					{ID: "copy-calendar", Title: tr(lang, "复制摸鱼日历", "複製摸魚日曆", "Copy Moyu Calendar"), Kind: pluginsdk.KindCopyText, Value: calendar},
 					{ID: "toggle-slacking", Title: slackingActionTitle, Kind: pluginsdk.KindInvoke},
+					pluginsdk.NewOpenViewAction("open-settings", tr(lang, "摸鱼设置", "摸魚設定", "Moyu Settings"), viewIDSettings, nil, true),
 				},
 			},
 		},
 		{
+			core:     true,
 			keywords: "reader book novel txt md epub 小说 阅读 书架 翻页",
 			result: pluginsdk.Result{
 				ID:          "reader",
@@ -943,9 +952,13 @@ func (h *moyuHandler) Query(ctx context.Context, q pluginsdk.Query) ([]pluginsdk
 			}
 		}
 	}
-	// When user typed only plugin trigger keyword (e.g. moyu/my/摸鱼) or empty, return all entries.
+	// When user typed only plugin trigger keyword (e.g. moyu/my/摸鱼) or empty,
+	// return either the 2 core entries (compact mode) or all 6 entries.
 	if len(results) == 0 {
 		for _, e := range entries {
+			if cfg.CompactSearchResults && !e.core {
+				continue
+			}
 			results = append(results, e.result)
 		}
 	}

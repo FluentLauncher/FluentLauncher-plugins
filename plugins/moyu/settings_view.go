@@ -235,6 +235,18 @@ func buildMoyuSettingsFloatBlocks(cfg Config, lang langCode) []pluginsdk.ViewBlo
 				pluginsdk.SwitchControl("clickThrough",
 					tr(lang, "浮窗鼠标穿透", "浮窗滑鼠穿透", "Click-Through Mode"),
 					"", cfg.ClickThrough),
+				pluginsdk.SwitchControl("enableSearchResults",
+					tr(lang, "在搜索框显示摸鱼结果", "在搜尋框顯示摸魚結果", "Show Results in Search Bar"),
+					tr(lang, "关闭后搜索框完全隐藏摸鱼条目，仅用快捷键与独立窗口", "關閉後搜尋框完全隱藏摸魚條目，僅用快速鍵與獨立視窗", "Hide all Moyu items from launcher search; use hotkeys & hub only"),
+					cfg.EnableSearchResults),
+				pluginsdk.ControlBlock(pluginsdk.ViewControl{
+					ID:          "compactSearchResults",
+					Kind:        pluginsdk.ControlSwitch,
+					Title:       tr(lang, "精简搜索框摸鱼结果", "精簡搜尋框摸魚結果", "Compact Search Results"),
+					Description: tr(lang, "默认仅显示 2 条核心入口，关闭后展开全部 6 条快捷项", "預設僅顯示 2 條核心入口，關閉後展開全部 6 條快捷項", "Show only 2 core entries by default; turn off to list all 6"),
+					Disabled:    !cfg.EnableSearchResults,
+					BoolValue:   cfg.CompactSearchResults,
+				}),
 			},
 		},
 		{
@@ -552,6 +564,16 @@ func (v *viewManager) handleSettingsChange(targetID, value string) {
 	case "clickThrough":
 		if b, ok := parseBool(); ok {
 			cfg.ClickThrough = b
+			updates[targetID] = b
+		}
+	case "enableSearchResults":
+		if b, ok := parseBool(); ok {
+			cfg.EnableSearchResults = b
+			updates[targetID] = b
+		}
+	case "compactSearchResults":
+		if b, ok := parseBool(); ok {
+			cfg.CompactSearchResults = b
 			updates[targetID] = b
 		}
 

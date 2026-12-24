@@ -142,13 +142,42 @@ func TestQueryResultsAndCommands(t *testing.T) {
 	h.SetHost(host)
 
 	ctx := context.Background()
+	// Default compact mode returns 2 core entries.
 	results, err := h.Query(ctx, pluginsdk.Query{Text: "moyu", MaxResults: 10})
 	if err != nil {
 		t.Fatalf("Query failed: %v", err)
 	}
-	if len(results) < 4 || len(results) > 6 {
-		t.Fatalf("expected 4..6 results, got %d", len(results))
+	if len(results) != 2 {
+		t.Fatalf("expected 2 compact results by default, got %d", len(results))
 	}
+
+	// Disabling compact mode expands all 6 entries.
+	cfgFull := h.getConfig()
+	cfgFull.CompactSearchResults = false
+	h.applyConfigUpdates(cfgFull, nil, 0)
+	results, err = h.Query(ctx, pluginsdk.Query{Text: "moyu", MaxResults: 10})
+	if err != nil {
+		t.Fatalf("Query full failed: %v", err)
+	}
+	if len(results) < 4 || len(results) > 6 {
+		t.Fatalf("expected 4..6 results when compactSearchResults=false, got %d", len(results))
+	}
+
+	// Disabling search results returns empty slice.
+	cfgOff := h.getConfig()
+	cfgOff.EnableSearchResults = false
+	h.applyConfigUpdates(cfgOff, nil, 0)
+	results, err = h.Query(ctx, pluginsdk.Query{Text: "moyu", MaxResults: 10})
+	if err != nil {
+		t.Fatalf("Query disabled failed: %v", err)
+	}
+	if len(results) != 0 {
+		t.Fatalf("expected 0 results when enableSearchResults=false, got %d", len(results))
+	}
+	cfgRestore := h.getConfig()
+	cfgRestore.EnableSearchResults = true
+	cfgRestore.CompactSearchResults = true
+	h.applyConfigUpdates(cfgRestore, nil, 0)
 
 	// Verify toggle commands update config and persist
 	if err := h.ExecuteCommand(ctx, pluginsdk.ExecuteCommandRequest{CommandID: "toggle-reader-bar"}); err != nil {

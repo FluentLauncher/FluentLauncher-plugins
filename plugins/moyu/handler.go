@@ -654,6 +654,21 @@ func (h *moyuHandler) flipReaderPage(delta int) ReaderPage {
 	return page
 }
 
+func (h *moyuHandler) stepReaderChapter(delta int) (ChapterInfo, bool) {
+	ch, moved := h.reader.StepChapter(delta)
+	if !moved {
+		return ch, false
+	}
+	cfg := h.getConfig()
+	now := time.Now()
+	h.mu.Lock()
+	h.lastAutoScroll = now
+	h.mu.Unlock()
+	h.refreshDesktopContent(now, h.dashboard.Snapshot(now, cfg, h.getLang()))
+	h.views.pushReaderIfOpen()
+	return ch, true
+}
+
 func (h *moyuHandler) refreshDesktopContent(now time.Time, snap DashboardSnapshot) {
 	if h.desktop == nil {
 		return
@@ -860,8 +875,9 @@ func (h *moyuHandler) Query(ctx context.Context, q pluginsdk.Query) ([]pluginsdk
 				Subtitle:    readerLine,
 				PreviewText: page.DetailText,
 				Actions: []pluginsdk.Action{
+					pluginsdk.NewOpenViewAction("open-reader", tr(lang, "打开书架阅读（目录/跳转/导入）", "開啟書架閱讀（目錄/跳轉/匯入）", "Open Reader Window"), viewIDHub, map[string]string{"tab": hubTabReader}, true),
+					{ID: "reader-import", Title: tr(lang, "导入本地书籍（TXT/MD/EPUB）", "匯入本機書籍（TXT/MD/EPUB）", "Import Local Book"), Kind: pluginsdk.KindInvoke},
 					{ID: "reader-next", Title: tr(lang, "翻下一页", "翻下一頁", "Next Page"), Kind: pluginsdk.KindInvoke},
-					pluginsdk.NewOpenViewAction("open-reader", tr(lang, "打开书架阅读", "開啟書架閱讀", "Open Reader"), viewIDHub, map[string]string{"tab": hubTabReader}, true),
 					{ID: "reader-prev", Title: tr(lang, "翻上一页", "翻上一頁", "Previous Page"), Kind: pluginsdk.KindInvoke},
 					{ID: "float-reader-mode", Title: tr(lang, "发送到浮窗阅读", "傳送到浮窗閱讀", "Send to Floating Bar"), Kind: pluginsdk.KindInvoke},
 				},
@@ -955,6 +971,9 @@ func (h *moyuHandler) Execute(ctx context.Context, req pluginsdk.ExecuteRequest)
 		h.flipReaderPage(1)
 	case "reader-prev":
 		h.flipReaderPage(-1)
+	case "reader-import":
+		h.views.importBookSync(ctx)
+		h.views.pushReaderIfOpen()
 	case "float-reader-mode":
 		cfg := h.getConfig()
 		cfg.FloatMode = floatModeReader
@@ -988,6 +1007,10 @@ func (h *moyuHandler) ExecuteCommand(ctx context.Context, req pluginsdk.ExecuteC
 		h.flipReaderPage(1)
 	case "reader-prev":
 		h.flipReaderPage(-1)
+	case "reader-next-chapter":
+		h.stepReaderChapter(1)
+	case "reader-prev-chapter":
+		h.stepReaderChapter(-1)
 	case "toggle-disguise":
 		next := h.cycleFloatStyle()
 		h.notifyHost("info", tr(lang, "浮窗皮肤：", "浮窗皮膚：", "Bar Style: ")+floatStyleLabel(next, lang), "", "moyu-style")

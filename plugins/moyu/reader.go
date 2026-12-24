@@ -313,6 +313,39 @@ func (r *ReaderEngine) JumpOffset(offset int) {
 	r.setOffsetLocked(offset)
 }
 
+// JumpPercent moves the active book reading offset to the given percentage (0..100).
+func (r *ReaderEngine) JumpPercent(pct float64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.activeRunes) == 0 {
+		return
+	}
+	pct = clampFloat(pct, 0, 100)
+	target := int(float64(len(r.activeRunes)-1) * pct / 100.0)
+	r.setOffsetLocked(target)
+}
+
+// StepChapter moves relative to the current chapter (-1 for previous, +1 for next).
+func (r *ReaderEngine) StepChapter(delta int) (ChapterInfo, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.activeChapters) == 0 {
+		return ChapterInfo{}, false
+	}
+	idx := r.findBookIndexLocked(r.activeBookID)
+	cur := 0
+	if idx >= 0 {
+		cur = r.books[idx].CurrentChapter
+	}
+	next := clampInt(cur+delta, 0, len(r.activeChapters)-1)
+	if next == cur && delta != 0 {
+		return r.activeChapters[cur], false
+	}
+	ch := r.activeChapters[next]
+	r.setOffsetLocked(ch.Offset)
+	return ch, true
+}
+
 // NextPage advances the active book by one page and returns the new ReaderPage.
 func (r *ReaderEngine) NextPage(charsPerPage, lines int) ReaderPage {
 	r.mu.Lock()

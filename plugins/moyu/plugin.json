@@ -91,6 +91,22 @@
       "activation": "invoke"
     },
     {
+      "id": "reader-next-chapter",
+      "title": "隐蔽阅读：下一章",
+      "description": "不切换窗口焦点，直接跳转到下一章开头",
+      "scope": "global",
+      "defaultShortcuts": [],
+      "activation": "invoke"
+    },
+    {
+      "id": "reader-prev-chapter",
+      "title": "隐蔽阅读：上一章",
+      "description": "不切换窗口焦点，直接跳转到上一章开头",
+      "scope": "global",
+      "defaultShortcuts": [],
+      "activation": "invoke"
+    },
+    {
       "id": "toggle-disguise",
       "title": "切换浮窗伪装皮肤",
       "description": "在透明纯文、代码日志伪装与主题卡片三种风格间循环切换",

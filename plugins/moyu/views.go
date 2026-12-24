@@ -12,15 +12,19 @@ import (
 )
 
 type viewSession struct {
-	sessionID      string
-	viewID         string
-	activeTab      string
-	readerSearch   string
-	selectedFeed   string
-	feedLoading    bool
-	feedError      string
-	wordleDraft    string
-	wordleFeedback string
+	sessionID          string
+	viewID             string
+	activeTab          string
+	readerSearch       string
+	readerTOC          bool
+	readerTOCPage      int
+	readerJumpDraft    string
+	readerJumpFeedback string
+	selectedFeed       string
+	feedLoading        bool
+	feedError          string
+	wordleDraft        string
+	wordleFeedback     string
 }
 
 type viewManager struct {
@@ -315,13 +319,17 @@ func (v *viewManager) handleHubEvent(ctx context.Context, event pluginsdk.ViewEv
 	case pluginsdk.ViewEventSearch:
 		if sess.activeTab == hubTabReader {
 			sess.readerSearch = event.Value
+			sess.readerTOCPage = 0
 		}
 		v.mu.Unlock()
 		return v.renderSession(event.SessionID), nil
 
 	case pluginsdk.ViewEventInput:
-		if sess.activeTab == hubTabGames {
+		switch sess.activeTab {
+		case hubTabGames:
 			sess.wordleDraft = strings.TrimSpace(event.Value)
+		case hubTabReader:
+			sess.readerJumpDraft = strings.TrimSpace(event.Value)
 		}
 		v.mu.Unlock()
 		return pluginsdk.ViewEventResult{}, nil
@@ -329,6 +337,9 @@ func (v *viewManager) handleHubEvent(ctx context.Context, event pluginsdk.ViewEv
 	case pluginsdk.ViewEventSelect:
 		switch sess.activeTab {
 		case hubTabReader:
+			sess.readerTOC = false
+			sess.readerTOCPage = 0
+			sess.readerJumpFeedback = ""
 			v.mu.Unlock()
 			if err := v.handler.reader.SelectBook(event.TargetID); err == nil {
 				cfg := v.handler.getConfig()
@@ -365,22 +376,43 @@ func (v *viewManager) handleHubEvent(ctx context.Context, event pluginsdk.ViewEv
 
 	case pluginsdk.ViewEventAction:
 		wordleDraft := sess.wordleDraft
+		readerJumpDraft := sess.readerJumpDraft
 		selectedFeed := sess.selectedFeed
 		v.mu.Unlock()
-		return v.handleHubAction(ctx, event, wordleDraft, selectedFeed)
+		return v.handleHubAction(ctx, event, wordleDraft, readerJumpDraft, selectedFeed)
 	}
 
 	v.mu.Unlock()
 	return v.renderSession(event.SessionID), nil
 }
 
-func (v *viewManager) handleHubAction(ctx context.Context, event pluginsdk.ViewEvent, wordleDraft, selectedFeed string) (pluginsdk.ViewEventResult, error) {
+func (v *viewManager) handleHubAction(ctx context.Context, event pluginsdk.ViewEvent, wordleDraft, readerJumpDraft, selectedFeed string) (pluginsdk.ViewEventResult, error) {
 	lang := v.handler.getLang()
 	target := event.TargetID
 
 	if strings.HasPrefix(target, "jump-offset:") {
 		if off, err := strconv.Atoi(strings.TrimPrefix(target, "jump-offset:")); err == nil {
 			v.handler.reader.JumpOffset(off)
+			v.mu.Lock()
+			if s, ok := v.sessions[event.SessionID]; ok {
+				s.readerTOC = false
+				s.readerJumpFeedback = ""
+			}
+			v.mu.Unlock()
+			cfg := v.handler.getConfig()
+			v.handler.refreshDesktopContent(time.Now(), v.handler.dashboard.Snapshot(time.Now(), cfg, lang))
+		}
+		return v.renderSession(event.SessionID), nil
+	}
+	if strings.HasPrefix(target, "jump-chapter:") {
+		if chIdx, err := strconv.Atoi(strings.TrimPrefix(target, "jump-chapter:")); err == nil {
+			v.handler.reader.JumpChapter(chIdx)
+			v.mu.Lock()
+			if s, ok := v.sessions[event.SessionID]; ok {
+				s.readerTOC = false
+				s.readerJumpFeedback = ""
+			}
+			v.mu.Unlock()
 			cfg := v.handler.getConfig()
 			v.handler.refreshDesktopContent(time.Now(), v.handler.dashboard.Snapshot(time.Now(), cfg, lang))
 		}
@@ -429,6 +461,66 @@ func (v *viewManager) handleHubAction(ctx context.Context, event pluginsdk.ViewE
 		return v.renderSession(event.SessionID), nil
 	case "reader-next":
 		v.handler.flipReaderPage(1)
+		return v.renderSession(event.SessionID), nil
+	case "reader-prev-chapter":
+		if _, moved := v.handler.stepReaderChapter(-1); !moved {
+			v.setReaderFeedback(event.SessionID, tr(lang, "已经是第一章", "已經是第一章", "Already at first chapter"))
+		} else {
+			v.setReaderFeedback(event.SessionID, "")
+		}
+		return v.renderSession(event.SessionID), nil
+	case "reader-next-chapter":
+		if _, moved := v.handler.stepReaderChapter(1); !moved {
+			v.setReaderFeedback(event.SessionID, tr(lang, "已经是最后一章", "已經是最後一章", "Already at last chapter"))
+		} else {
+			v.setReaderFeedback(event.SessionID, "")
+		}
+		return v.renderSession(event.SessionID), nil
+	case "reader-toggle-toc":
+		chapters := v.handler.reader.Chapters()
+		cfg := v.handler.getConfig()
+		page := v.handler.reader.CurrentPage(cfg.ReaderCharsPerPage, cfg.FloatLines, cfg.FloatStyle, lang)
+		v.mu.Lock()
+		if s, ok := v.sessions[event.SessionID]; ok {
+			s.readerTOC = !s.readerTOC
+			if s.readerTOC {
+				curPos := 0
+				for i, ch := range chapters {
+					if ch.Index == page.ChapterIndex {
+						curPos = i
+						break
+					}
+				}
+				s.readerTOCPage = curPos / readerTOCPageSize
+			}
+		}
+		v.mu.Unlock()
+		return v.renderSession(event.SessionID), nil
+	case "reader-toc-first":
+		v.setReaderTOCPage(event.SessionID, 0)
+		return v.renderSession(event.SessionID), nil
+	case "reader-toc-prev":
+		v.stepReaderTOCPage(event.SessionID, -1)
+		return v.renderSession(event.SessionID), nil
+	case "reader-toc-next":
+		v.stepReaderTOCPage(event.SessionID, 1)
+		return v.renderSession(event.SessionID), nil
+	case "reader-toc-last":
+		v.setReaderTOCPage(event.SessionID, 1<<20)
+		return v.renderSession(event.SessionID), nil
+	case "reader-jump":
+		raw := strings.TrimSpace(event.Value)
+		if raw == "" {
+			raw = readerJumpDraft
+		}
+		fb := v.executeReaderJump(raw, lang)
+		v.mu.Lock()
+		if s, ok := v.sessions[event.SessionID]; ok {
+			s.readerJumpDraft = ""
+			s.readerJumpFeedback = fb
+			s.readerTOC = false
+		}
+		v.mu.Unlock()
 		return v.renderSession(event.SessionID), nil
 	case "reader-send-float":
 		cfg := v.handler.getConfig()
@@ -735,10 +827,152 @@ func (v *viewManager) populateDashboardView(vm *pluginsdk.ViewModel, cfg Config,
 	}
 }
 
+const readerTOCPageSize = 20
+
+func (v *viewManager) setReaderFeedback(sessionID, msg string) {
+	v.mu.Lock()
+	if s, ok := v.sessions[sessionID]; ok {
+		s.readerJumpFeedback = msg
+	}
+	v.mu.Unlock()
+}
+
+func (v *viewManager) setReaderTOCPage(sessionID string, page int) {
+	v.mu.Lock()
+	if s, ok := v.sessions[sessionID]; ok {
+		if page < 0 {
+			page = 0
+		}
+		s.readerTOCPage = page
+	}
+	v.mu.Unlock()
+}
+
+func (v *viewManager) stepReaderTOCPage(sessionID string, delta int) {
+	v.mu.Lock()
+	if s, ok := v.sessions[sessionID]; ok {
+		next := s.readerTOCPage + delta
+		if next < 0 {
+			next = 0
+		}
+		s.readerTOCPage = next
+	}
+	v.mu.Unlock()
+}
+
+// executeReaderJump supports jumping by:
+// - percentage: "35%", "35.5%"
+// - chapter number: "第12章", "12章", "c12", "#12", or plain "12" (within chapter count)
+// - character offset: "@12000" or plain number exceeding chapter count
+// - chapter title / full-text keyword fallback
+func (v *viewManager) executeReaderJump(raw string, lang langCode) string {
+	q := strings.TrimSpace(raw)
+	if q == "" {
+		return tr(lang, "请输入跳转目标，例如：35%、第12章、12 或 @5000", "請輸入跳轉目標，例如：35%、第12章、12 或 @5000", "Enter target: 35%, ch 12, 12, or @5000")
+	}
+
+	cfg := v.handler.getConfig()
+	chapters := v.handler.reader.Chapters()
+	refresh := func() ReaderPage {
+		now := time.Now()
+		v.handler.refreshDesktopContent(now, v.handler.dashboard.Snapshot(now, cfg, lang))
+		return v.handler.reader.CurrentPage(cfg.ReaderCharsPerPage, cfg.FloatLines, cfg.FloatStyle, lang)
+	}
+
+	// 1. Percentage: e.g. "35%" or "35.5%"
+	if strings.HasSuffix(q, "%") {
+		numStr := strings.TrimSpace(strings.TrimSuffix(q, "%"))
+		if pct, err := strconv.ParseFloat(numStr, 64); err == nil {
+			v.handler.reader.JumpPercent(pct)
+			p := refresh()
+			return fmt.Sprintf("%s %.1f%% (%s)", tr(lang, "已跳转到", "已跳轉到", "Jumped to"), p.ProgressPct, p.ChapterTitle)
+		}
+	}
+
+	// 2. Explicit offset: "@12000"
+	if strings.HasPrefix(q, "@") {
+		if off, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(q, "@"))); err == nil {
+			v.handler.reader.JumpOffset(off)
+			p := refresh()
+			return fmt.Sprintf("%s @%d (%.1f%%)", tr(lang, "已跳转到", "已跳轉到", "Jumped to"), p.Offset, p.ProgressPct)
+		}
+	}
+
+	// 3. Chapter number forms: "第12章", "12章", "ch 12", "c12", "#12", or plain integer
+	if num, explicitChapter, ok := parseJumpNumber(q); ok {
+		if len(chapters) > 0 && (explicitChapter || (num >= 1 && num <= len(chapters))) {
+			idx := clampInt(num-1, 0, len(chapters)-1)
+			v.handler.reader.JumpChapter(chapters[idx].Index)
+			p := refresh()
+			return fmt.Sprintf("%s %d. %s (%.1f%%)", tr(lang, "已跳转到", "已跳轉到", "Jumped to"), idx+1, p.ChapterTitle, p.ProgressPct)
+		}
+		v.handler.reader.JumpOffset(num)
+		p := refresh()
+		return fmt.Sprintf("%s @%d (%.1f%%)", tr(lang, "已跳转到", "已跳轉到", "Jumped to"), p.Offset, p.ProgressPct)
+	}
+
+	// 4. Match chapter title first
+	lowerQ := strings.ToLower(q)
+	for i, ch := range chapters {
+		if strings.Contains(strings.ToLower(ch.Title), lowerQ) {
+			v.handler.reader.JumpChapter(ch.Index)
+			p := refresh()
+			return fmt.Sprintf("%s %d. %s (%.1f%%)", tr(lang, "已跳转到", "已跳轉到", "Jumped to"), i+1, p.ChapterTitle, p.ProgressPct)
+		}
+	}
+
+	// 5. Fallback to full-text search first hit
+	if hits := v.handler.reader.Search(q, 1); len(hits) > 0 {
+		v.handler.reader.JumpOffset(hits[0].Offset)
+		p := refresh()
+		return fmt.Sprintf("%s \"%s\" (%.1f%%)", tr(lang, "已定位到", "已定位到", "Located"), q, p.ProgressPct)
+	}
+
+	return fmt.Sprintf("%s %q", tr(lang, "未找到匹配章节或正文：", "未找到符合章節或正文：", "No matching chapter or text: "), q)
+}
+
+func parseJumpNumber(s string) (num int, explicitChapter bool, ok bool) {
+	cleaned := strings.TrimSpace(s)
+	if n, err := strconv.Atoi(cleaned); err == nil {
+		return n, false, true
+	}
+	low := strings.ToLower(cleaned)
+	for _, prefix := range []string{"第", "chapter", "ch.", "ch", "c", "#"} {
+		if strings.HasPrefix(low, prefix) {
+			rest := strings.TrimSpace(cleaned[len(prefix):])
+			for _, suffix := range []string{"章", "回", "节", "節", "卷"} {
+				rest = strings.TrimSpace(strings.TrimSuffix(rest, suffix))
+			}
+			if n, err := strconv.Atoi(rest); err == nil {
+				return n, true, true
+			}
+		}
+	}
+	for _, suffix := range []string{"章", "回", "节", "節", "卷"} {
+		if strings.HasSuffix(cleaned, suffix) {
+			rest := strings.TrimSpace(strings.TrimSuffix(cleaned, suffix))
+			if n, err := strconv.Atoi(rest); err == nil {
+				return n, true, true
+			}
+		}
+	}
+	return 0, false, false
+}
+
 func (v *viewManager) populateReaderView(vm *pluginsdk.ViewModel, sess *viewSession, cfg Config, lang langCode) {
 	vm.Layout = pluginsdk.ViewLayoutListDetail
-	vm.SearchPlaceholder = tr(lang, "在当前书中全文搜索...", "在目前書中全文搜尋...", "Search in active book...")
+	if sess.readerTOC {
+		vm.SearchPlaceholder = tr(lang, "筛选章节目录标题...", "篩選章節目錄標題...", "Filter chapter titles...")
+	} else {
+		vm.SearchPlaceholder = tr(lang, "在当前书中全文搜索...", "在目前書中全文搜尋...", "Search in active book...")
+	}
 	vm.SearchValue = sess.readerSearch
+
+	vm.InlineInputLabel = tr(lang, "快速跳转（支持 35%、第12章、章号、@字符位置 或 章节关键词）", "快速跳轉（支援 35%、第12章、章號、@字元位置 或 章節關鍵字）", "Quick Jump (35%, ch 12, #12, @offset, or keyword)")
+	vm.InlineInputPlaceholder = tr(lang, "例如：35% 或 第12章", "例如：35% 或 第12章", "e.g. 35% or ch 12")
+	vm.InlineInputValue = sess.readerJumpDraft
+	vm.InlineInputSubmitID = "reader-jump"
+	vm.InlineInputSubmitTitle = tr(lang, "跳转", "跳轉", "Jump")
 
 	books := v.handler.reader.Books()
 	activeID := v.handler.reader.ActiveBookID()
@@ -776,6 +1010,16 @@ func (v *viewManager) populateReaderView(vm *pluginsdk.ViewModel, sess *viewSess
 		}
 	}
 
+	tocBtnTitle := fmt.Sprintf("%s (%d)", tr(lang, "章节目录", "章節目錄", "Chapters"), len(chapters))
+	if sess.readerTOC {
+		tocBtnTitle = tr(lang, "返回正文", "返回正文", "Back to Text")
+	}
+
+	vm.HeaderActions = append([]pluginsdk.ViewButton{
+		{ID: "reader-import", Title: tr(lang, "导入书籍", "匯入書籍", "Import Book"), Icon: pluginsdk.IconBook},
+		{ID: "reader-toggle-toc", Title: tocBtnTitle},
+	}, vm.HeaderActions...)
+
 	chapterLabel := page.ChapterTitle
 	if chapterLabel == "" {
 		chapterLabel = page.BookTitle
@@ -785,27 +1029,104 @@ func (v *viewManager) populateReaderView(vm *pluginsdk.ViewModel, sess *viewSess
 		bodyText = strings.Join(page.Lines, "\n")
 	}
 
-	vm.HeaderActions = append([]pluginsdk.ViewButton{
-		{ID: "reader-import", Title: tr(lang, "导入书籍", "匯入書籍", "Import Book"), Icon: pluginsdk.IconBook},
-	}, vm.HeaderActions...)
-
 	blocks := []pluginsdk.ViewBlock{
 		{Kind: pluginsdk.BlockHeading, Title: chapterLabel, Subtitle: page.BookTitle},
 		{Kind: pluginsdk.BlockBadges, Badges: []string{
 			fmt.Sprintf("%.1f%%", page.ProgressPct),
 			fmt.Sprintf("%d / %d", page.Offset, page.TotalRunes),
+			fmt.Sprintf("%s %d/%d", tr(lang, "章", "章", "Ch"), min(page.ChapterIndex+1, max(1, len(chapters))), max(1, len(chapters))),
 			strings.ToUpper(activeFormat),
 		}},
 		{
 			Kind: pluginsdk.BlockButtons,
 			Buttons: []pluginsdk.ViewButton{
-				{ID: "reader-import", Title: tr(lang, "导入 TXT/MD/EPUB", "匯入 TXT/MD/EPUB", "Import Book"), Icon: pluginsdk.IconBook},
+				{ID: "reader-prev-chapter", Title: tr(lang, "上一章", "上一章", "Prev Ch"), Disabled: len(chapters) <= 1 || page.ChapterIndex <= 0},
 				{ID: "reader-prev", Title: tr(lang, "上一页", "上一頁", "Prev Page")},
 				{ID: "reader-next", Title: tr(lang, "下一页", "下一頁", "Next Page")},
+				{ID: "reader-next-chapter", Title: tr(lang, "下一章", "下一章", "Next Ch"), Disabled: len(chapters) <= 1 || page.ChapterIndex >= len(chapters)-1},
+				{ID: "reader-toggle-toc", Title: tocBtnTitle},
+			},
+		},
+		{
+			Kind: pluginsdk.BlockButtons,
+			Buttons: []pluginsdk.ViewButton{
+				{ID: "reader-import", Title: tr(lang, "导入 TXT/MD/EPUB", "匯入 TXT/MD/EPUB", "Import Book"), Icon: pluginsdk.IconBook},
 				{ID: "reader-send-float", Title: tr(lang, "发送到浮窗阅读", "傳送到浮窗閱讀", "Send to Bar")},
 				{ID: "reader-remove", Title: tr(lang, "移除当前书", "移除目前書", "Remove Book"), Icon: pluginsdk.IconTrash, Disabled: activeFormat == "builtin"},
 			},
 		},
+	}
+
+	if fb := strings.TrimSpace(sess.readerJumpFeedback); fb != "" {
+		blocks = append(blocks, pluginsdk.ViewBlock{
+			Kind:  pluginsdk.BlockCallout,
+			Tone:  "info",
+			Title: fb,
+		})
+	}
+
+	if sess.readerTOC {
+		filter := strings.ToLower(strings.TrimSpace(sess.readerSearch))
+		filtered := make([]ChapterInfo, 0, len(chapters))
+		for _, ch := range chapters {
+			if filter == "" || strings.Contains(strings.ToLower(ch.Title), filter) {
+				filtered = append(filtered, ch)
+			}
+		}
+		if len(filtered) == 0 {
+			blocks = append(blocks, pluginsdk.ViewBlock{
+				Kind:  pluginsdk.BlockCallout,
+				Tone:  "info",
+				Title: tr(lang, "未找到匹配章节", "未找到符合章節", "No matching chapters"),
+			})
+		} else {
+			totalPages := (len(filtered) + readerTOCPageSize - 1) / readerTOCPageSize
+			tocPage := clampInt(sess.readerTOCPage, 0, totalPages-1)
+			start := tocPage * readerTOCPageSize
+			end := min(len(filtered), start+readerTOCPageSize)
+
+			tocButtons := make([]pluginsdk.ViewButton, 0, end-start)
+			for _, ch := range filtered[start:end] {
+				pct := 0.0
+				if page.TotalRunes > 0 {
+					pct = float64(ch.Offset) / float64(page.TotalRunes) * 100
+				}
+				prefix := ""
+				if ch.Index == page.ChapterIndex {
+					prefix = "✓ "
+				}
+				label := fmt.Sprintf("%s%d. %s (%.0f%%)", prefix, ch.Index+1, ch.Title, pct)
+				tocButtons = append(tocButtons, pluginsdk.ViewButton{
+					ID:    fmt.Sprintf("jump-chapter:%d", ch.Index),
+					Title: label,
+				})
+			}
+
+			blocks = append(blocks,
+				pluginsdk.ViewBlock{
+					Kind:  pluginsdk.BlockSection,
+					Title: fmt.Sprintf("%s (%d / %d %s · %d %s)", tr(lang, "章节目录", "章節目錄", "Table of Contents"), tocPage+1, totalPages, tr(lang, "页", "頁", "p"), len(filtered), tr(lang, "章", "章", "ch")),
+					Muted: tr(lang, "点击任意章节立即跳转；可在上方搜索框筛选章节名，或在下方输入百分比/章号直达。", "點擊任意章節立即跳轉；可在上方搜尋框篩選章節名，或在下方輸入百分比/章號直達。", "Click any chapter to jump; filter titles above or jump by % / chapter # below."),
+				},
+				pluginsdk.ViewBlock{
+					Kind:    pluginsdk.BlockButtons,
+					Buttons: tocButtons,
+				},
+			)
+			if totalPages > 1 {
+				blocks = append(blocks, pluginsdk.ViewBlock{
+					Kind: pluginsdk.BlockButtons,
+					Buttons: []pluginsdk.ViewButton{
+						{ID: "reader-toc-first", Title: tr(lang, "首页", "首頁", "First"), Disabled: tocPage == 0},
+						{ID: "reader-toc-prev", Title: tr(lang, "上一页目录", "上一頁目錄", "Prev TOC"), Disabled: tocPage == 0},
+						{ID: "reader-toc-next", Title: tr(lang, "下一页目录", "下一頁目錄", "Next TOC"), Disabled: tocPage >= totalPages-1},
+						{ID: "reader-toc-last", Title: tr(lang, "末页", "末頁", "Last"), Disabled: tocPage >= totalPages-1},
+					},
+				})
+			}
+		}
+		vm.Blocks = blocks
+		return
 	}
 
 	if q := strings.TrimSpace(sess.readerSearch); q != "" {

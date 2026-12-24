@@ -486,3 +486,103 @@ func TestReaderImportRunsSynchronouslyInViewEvent(t *testing.T) {
 		t.Fatalf("expected imported book 'demo-novel' in reader items, got %+v", res.View.Items)
 	}
 }
+
+func TestReaderTOCAndQuickJump(t *testing.T) {
+	h := newMoyuHandler()
+	defer h.Close()
+	host := newFakeHost(t.TempDir())
+	h.SetHost(host)
+	ctx := context.Background()
+
+	vm, err := h.OpenView(ctx, pluginsdk.ViewOpenRequest{
+		SessionID: "hub-toc",
+		ViewID:    viewIDHub,
+		Params:    map[string]string{"tab": hubTabReader},
+	})
+	if err != nil {
+		t.Fatalf("OpenView reader failed: %v", err)
+	}
+	if vm.InlineInputSubmitID != "reader-jump" {
+		t.Fatalf("expected reader-jump inline input, got %q", vm.InlineInputSubmitID)
+	}
+
+	// Open TOC view
+	res, err := h.HandleViewEvent(ctx, pluginsdk.ViewEvent{
+		SessionID: "hub-toc",
+		ViewID:    viewIDHub,
+		Type:      pluginsdk.ViewEventAction,
+		TargetID:  "reader-toggle-toc",
+	})
+	if err != nil || res.View == nil {
+		t.Fatalf("reader-toggle-toc failed: %v", err)
+	}
+	foundChapterBtn := false
+	for _, b := range res.View.Blocks {
+		for _, btn := range b.Buttons {
+			if btn.ID == "jump-chapter:2" {
+				foundChapterBtn = true
+			}
+		}
+	}
+	if !foundChapterBtn {
+		t.Fatalf("expected jump-chapter:2 button in TOC view")
+	}
+
+	// Click chapter 3 (index 2) from TOC
+	res, err = h.HandleViewEvent(ctx, pluginsdk.ViewEvent{
+		SessionID: "hub-toc",
+		ViewID:    viewIDHub,
+		Type:      pluginsdk.ViewEventAction,
+		TargetID:  "jump-chapter:2",
+	})
+	if err != nil || res.View == nil {
+		t.Fatalf("jump-chapter:2 failed: %v", err)
+	}
+	page := h.reader.CurrentPage(36, 1, floatStyleCodeLog, langZhHans)
+	if page.ChapterIndex != 2 {
+		t.Fatalf("expected ChapterIndex 2 after TOC jump, got %d", page.ChapterIndex)
+	}
+
+	// Step next/prev chapter via commands
+	if err := h.ExecuteCommand(ctx, pluginsdk.ExecuteCommandRequest{CommandID: "reader-next-chapter"}); err != nil {
+		t.Fatalf("reader-next-chapter failed: %v", err)
+	}
+	if got := h.reader.CurrentPage(36, 1, floatStyleCodeLog, langZhHans).ChapterIndex; got != 3 {
+		t.Fatalf("expected ChapterIndex 3 after next-chapter, got %d", got)
+	}
+	if err := h.ExecuteCommand(ctx, pluginsdk.ExecuteCommandRequest{CommandID: "reader-prev-chapter"}); err != nil {
+		t.Fatalf("reader-prev-chapter failed: %v", err)
+	}
+	if got := h.reader.CurrentPage(36, 1, floatStyleCodeLog, langZhHans).ChapterIndex; got != 2 {
+		t.Fatalf("expected ChapterIndex 2 after prev-chapter, got %d", got)
+	}
+
+	// Quick jump by percentage "50%"
+	if _, err := h.HandleViewEvent(ctx, pluginsdk.ViewEvent{
+		SessionID: "hub-toc",
+		ViewID:    viewIDHub,
+		Type:      pluginsdk.ViewEventAction,
+		TargetID:  "reader-jump",
+		Value:     "50%",
+	}); err != nil {
+		t.Fatalf("reader-jump 50%% failed: %v", err)
+	}
+	p50 := h.reader.CurrentPage(36, 1, floatStyleCodeLog, langZhHans)
+	if p50.ProgressPct < 45 || p50.ProgressPct > 55 {
+		t.Fatalf("expected progress around 50%%, got %.1f%%", p50.ProgressPct)
+	}
+
+	// Quick jump by chapter label "第2章"
+	if _, err := h.HandleViewEvent(ctx, pluginsdk.ViewEvent{
+		SessionID: "hub-toc",
+		ViewID:    viewIDHub,
+		Type:      pluginsdk.ViewEventAction,
+		TargetID:  "reader-jump",
+		Value:     "第2章",
+	}); err != nil {
+		t.Fatalf("reader-jump 第2章 failed: %v", err)
+	}
+	if got := h.reader.CurrentPage(36, 1, floatStyleCodeLog, langZhHans).ChapterIndex; got != 1 {
+		t.Fatalf("expected ChapterIndex 1 after 第2章 jump, got %d", got)
+	}
+}

@@ -148,5 +148,30 @@
       "en": "Starts automatically with FluentLauncher when enabled, or type mon to view live stats and open the dashboard. Right-click the floating or taskbar widget to switch styles, lock position, toggle click-through, or embed into the taskbar.",
       "zh-Hant": "啟用後隨啟動器自動常駐，或輸入 mon / 監控 開啟即時概覽與詳細面板；右鍵懸浮窗或工作列監控可切換風格、鎖定位置、開啟滑鼠穿透或內嵌工作列。"
     }
+  },
+  {
+    "id": "official.moyu",
+    "name": {
+      "zh-Hans": "摸鱼助手",
+      "en": "Moyu Assistant",
+      "zh-Hant": "摸魚助手"
+    },
+    "summary": {
+      "zh-Hans": "原生轻量摸鱼插件：下班/发薪/节假日倒计时与实时薪资看板、TXT/MD/EPUB 隐蔽阅读浮窗与代码日志伪装、任务栏内嵌、轻热榜/RSS、小游戏及一键老板键防录屏。",
+      "en": "Lightweight native stealth break plugin: off-work/payday/holiday countdown & live salary dashboard, TXT/MD/EPUB stealth reader bar with code-log disguise, taskbar strip, text feeds/RSS, mini-games, and one-key boss hide with screen-capture exclusion.",
+      "zh-Hant": "輕量原生摸魚外掛：下班/發薪/節假日倒數與即時薪資看板、TXT/MD/EPUB 隱蔽閱讀懸浮條與程式碼日誌偽裝、工作列內嵌、輕熱榜/RSS、小遊戲與一鍵老闆鍵防錄影。"
+    },
+    "author": "FluentLauncher",
+    "homepage": "https://github.com/FluentLauncher/FluentLauncher-plugins",
+    "description": {
+      "zh-Hans": "面向 Windows 11 的轻量原生摸鱼助手：提供下班/午休/周末/发薪日/法定节假日倒计时、实时薪资跳动与带薪摸鱼计时器、一键复制摸鱼日历及喝水/护眼/下班轻提醒；内置本地 TXT（自动识别 UTF-8/GBK/GB18030）/ Markdown / EPUB 隐蔽阅读器，支持透明纯文、代码日志伪装与主题卡片三种桌面悬浮条及 Win11 任务栏单行内嵌；集成 Hacker News / V2EX / 自定义 RSS 文本热榜与 2048 / 摸鱼修仙 / 5 字母猜词小游戏。支持全局一键老板键瞬隐/无损恢复、WDA_EXCLUDEFROMCAPTURE 防共享屏幕捕获、鼠标移出自动变淡以及会议/全屏自动隐身。",
+      "en": "Lightweight native break & stealth companion for Windows 11: tracks off-work, lunch, weekend, payday, and holiday countdowns with live salary counters, break timer, copyable daily calendar, and gentle hydration/eye-care reminders. Includes a local TXT (UTF-8/GBK/GB18030 auto-decode), Markdown, and EPUB stealth reader with transparent, code-log disguised, and themed-card floating strips plus Win11 taskbar embedding. Also bundles text-first Hacker News / V2EX / custom RSS feeds and minimalist 2048, idle cultivation, and 5-letter Wordle games, protected by a global one-key Boss Key, WDA_EXCLUDEFROMCAPTURE screen-share exclusion, fade-on-leave, and meeting/fullscreen auto-hide.",
+      "zh-Hant": "專為 Windows 11 打造的輕量原生摸魚助手：提供下班/午休/週末/發薪日/法定節假日倒數、即時薪資與帶薪摸魚計時器、一鍵複製摸魚日曆與喝水/護眼提醒；內建本地 TXT（自動辨識 UTF-8/GBK/GB18030）/ Markdown / EPUB 隱蔽閱讀器，支援透明純文、程式碼日誌偽裝與主題卡片懸浮條及 Win11 工作列單行內嵌；整合 Hacker News / V2EX / 自訂 RSS 文字熱榜與 2048 / 摸魚修仙 / 5 字母猜詞小遊戲。支援全域一鍵老闆鍵瞬隱/復原、防分享螢幕擷取、滑鼠移出自動淡出及會議/全螢幕自動隱身。"
+    },
+    "usage": {
+      "zh-Hans": "输入 moyu / my / 摸鱼 速览倒计时与已赚金额并打开独立面板；在「设置 → 快捷键」启用老板键（推荐 Alt+Shift+H）与翻页键后，可不切焦点翻页并一键瞬隐或恢复所有摸鱼窗口。",
+      "en": "Type moyu or my to preview off-work countdowns and open the detached hub window. Enable the Boss Key (recommended Alt+Shift+H) and page-turn shortcuts in Settings -> Shortcuts to flip pages without stealing focus or instantly hide and restore all widgets.",
+      "zh-Hant": "輸入 moyu / my / 摸魚 速覽倒數與已賺金額並開啟獨立面板；在「設定 → 快速鍵」啟用老闆鍵（推薦 Alt+Shift+H）與翻頁鍵後，可不搶焦點翻頁並一鍵瞬隱或復原所有摸魚視窗。"
+    }
   }
 ]

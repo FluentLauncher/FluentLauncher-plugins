@@ -1,0 +1,406 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/FluentLauncher/FluentLauncher-plugins/sdk"
+)
+
+type fakeCall struct {
+	method string
+	params map[string]any
+}
+
+type fakeHost struct {
+	mu       sync.Mutex
+	cfg      pluginsdk.HostConfiguration
+	settings map[string]any
+	calls    []fakeCall
+	callCh   chan fakeCall
+}
+
+func newFakeHost(dataDir string) *fakeHost {
+	return &fakeHost{
+		cfg: pluginsdk.HostConfiguration{
+			APIVersion: 1,
+			Locale:     "zh-Hans",
+			DataDir:    dataDir,
+			Services: []pluginsdk.HostService{
+				{Name: "ui.notify", Version: 1},
+				{Name: "settings.get", Version: 1},
+				{Name: "settings.set", Version: 1},
+				{Name: "clipboard.writeText", Version: 1},
+				{Name: "dialogs.open", Version: 1},
+				{Name: "shell.open", Version: 1},
+				{Name: "view.open", Version: 1},
+				{Name: "view.update", Version: 1},
+				{Name: "view.close", Version: 1},
+			},
+		},
+		settings: map[string]any{},
+		callCh:   make(chan fakeCall, 64),
+	}
+}
+
+func (f *fakeHost) Supports(service string, version int) bool {
+	for _, s := range f.cfg.Services {
+		if s.Name == service && s.Version >= version {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *fakeHost) Configuration() pluginsdk.HostConfiguration {
+	return f.cfg
+}
+
+func (f *fakeHost) Call(_ context.Context, method string, params any, result any) error {
+	var pmap map[string]any
+	if params != nil {
+		if b, err := json.Marshal(params); err == nil {
+			_ = json.Unmarshal(b, &pmap)
+		}
+	}
+	f.mu.Lock()
+	c := fakeCall{method: method, params: pmap}
+	f.calls = append(f.calls, c)
+	if method == "settings.set" && pmap != nil {
+		if vals, ok := pmap["values"].(map[string]any); ok {
+			for k, v := range vals {
+				f.settings[k] = v
+			}
+		} else if k, ok := pmap["key"].(string); ok {
+			f.settings[k] = pmap["value"]
+		}
+	}
+	snapshotSettings := make(map[string]json.RawMessage, len(f.settings))
+	for k, v := range f.settings {
+		b, _ := json.Marshal(v)
+		snapshotSettings[k] = b
+	}
+	f.mu.Unlock()
+
+	select {
+	case f.callCh <- c:
+	default:
+	}
+
+	if method == "settings.get" && result != nil {
+		out := struct {
+			Values map[string]json.RawMessage `json:"values"`
+		}{Values: snapshotSettings}
+		b, _ := json.Marshal(out)
+		return json.Unmarshal(b, result)
+	}
+	return nil
+}
+
+func (f *fakeHost) waitForCall(t *testing.T, method string) fakeCall {
+	t.Helper()
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case c := <-f.callCh:
+			if c.method == method {
+				return c
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for host call %q", method)
+		}
+	}
+}
+
+func (f *fakeHost) settingValue(key string) (any, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v, ok := f.settings[key]
+	return v, ok
+}
+
+func TestQueryResultsAndCommands(t *testing.T) {
+	h := newMoyuHandler()
+	defer h.Close()
+	host := newFakeHost(t.TempDir())
+	h.SetHost(host)
+
+	ctx := context.Background()
+	results, err := h.Query(ctx, pluginsdk.Query{Text: "moyu", MaxResults: 10})
+	if err != nil {
+		t.Fatalf("Query failed: %v", err)
+	}
+	if len(results) < 4 || len(results) > 6 {
+		t.Fatalf("expected 4..6 results, got %d", len(results))
+	}
+
+	// Verify toggle commands update config and persist
+	if err := h.ExecuteCommand(ctx, pluginsdk.ExecuteCommandRequest{CommandID: "toggle-reader-bar"}); err != nil {
+		t.Fatalf("toggle-reader-bar failed: %v", err)
+	}
+	if !h.getConfig().ShowFloat {
+		t.Fatalf("expected ShowFloat true after toggle-reader-bar")
+	}
+	host.waitForCall(t, "settings.set")
+	if v, ok := host.settingValue("showFloat"); !ok || v != true {
+		t.Fatalf("expected showFloat persisted as true, got %v (ok=%v)", v, ok)
+	}
+
+	if err := h.ExecuteCommand(ctx, pluginsdk.ExecuteCommandRequest{CommandID: "toggle-taskbar"}); err != nil {
+		t.Fatalf("toggle-taskbar failed: %v", err)
+	}
+	if !h.getConfig().ShowTaskbar {
+		t.Fatalf("expected ShowTaskbar true after toggle-taskbar")
+	}
+
+	prevStyle := h.getConfig().FloatStyle
+	if err := h.ExecuteCommand(ctx, pluginsdk.ExecuteCommandRequest{CommandID: "toggle-disguise"}); err != nil {
+		t.Fatalf("toggle-disguise failed: %v", err)
+	}
+	if h.getConfig().FloatStyle == prevStyle {
+		t.Fatalf("expected floatStyle to cycle away from %q", prevStyle)
+	}
+
+	if err := h.ExecuteCommand(ctx, pluginsdk.ExecuteCommandRequest{CommandID: "toggle-clickthrough"}); err != nil {
+		t.Fatalf("toggle-clickthrough failed: %v", err)
+	}
+	if !h.getConfig().ClickThrough {
+		t.Fatalf("expected ClickThrough true")
+	}
+
+	if err := h.ExecuteCommand(ctx, pluginsdk.ExecuteCommandRequest{CommandID: "reader-next"}); err != nil {
+		t.Fatalf("reader-next failed: %v", err)
+	}
+	if err := h.ExecuteCommand(ctx, pluginsdk.ExecuteCommandRequest{CommandID: "reader-prev"}); err != nil {
+		t.Fatalf("reader-prev failed: %v", err)
+	}
+	if err := h.ExecuteCommand(ctx, pluginsdk.ExecuteCommandRequest{CommandID: "open-hub"}); err != nil {
+		t.Fatalf("open-hub failed: %v", err)
+	}
+}
+
+func TestBossKeyStateMachineAndActivity(t *testing.T) {
+	h := newMoyuHandler()
+	defer h.Close()
+	host := newFakeHost(t.TempDir())
+	h.SetHost(host)
+	ctx := context.Background()
+
+	// Open hub on reader tab
+	vm, err := h.OpenView(ctx, pluginsdk.ViewOpenRequest{
+		SessionID: "sess-1",
+		ViewID:    viewIDHub,
+		Params:    map[string]string{"tab": hubTabReader},
+	})
+	if err != nil {
+		t.Fatalf("OpenView failed: %v", err)
+	}
+	if vm.ActiveTab != hubTabReader {
+		t.Fatalf("expected reader tab, got %q", vm.ActiveTab)
+	}
+
+	// Start slacking timer
+	h.dashboard.ToggleSlacking(time.Now())
+
+	// Trigger boss key -> hide
+	if err := h.ExecuteCommand(ctx, pluginsdk.ExecuteCommandRequest{CommandID: "boss-key"}); err != nil {
+		t.Fatalf("boss-key hide failed: %v", err)
+	}
+	if !h.desktop.IsBossHidden() {
+		t.Fatalf("expected desktop boss hidden")
+	}
+	active, err := h.HasActivity(ctx)
+	if err != nil || !active {
+		t.Fatalf("expected HasActivity true while boss-hidden, got %v err=%v", active, err)
+	}
+	closeCall := host.waitForCall(t, "view.close")
+	if closeCall.params["sessionId"] != "sess-1" {
+		t.Fatalf("expected view.close for sess-1, got %v", closeCall.params)
+	}
+	snap := h.dashboard.Snapshot(time.Now(), h.getConfig(), langZhHans)
+	if snap.SlackingActive {
+		t.Fatalf("expected slacking paused during boss hide")
+	}
+
+	// Trigger boss key again -> restore
+	if err := h.ExecuteCommand(ctx, pluginsdk.ExecuteCommandRequest{CommandID: "boss-key"}); err != nil {
+		t.Fatalf("boss-key restore failed: %v", err)
+	}
+	if h.desktop.IsBossHidden() {
+		t.Fatalf("expected desktop boss hidden cleared")
+	}
+	openCall := host.waitForCall(t, "view.open")
+	if openCall.params["viewId"] != viewIDHub {
+		t.Fatalf("expected view.open for %s, got %v", viewIDHub, openCall.params)
+	}
+	params, _ := openCall.params["params"].(map[string]any)
+	if params["tab"] != hubTabReader {
+		t.Fatalf("expected restored tab %q, got %v", hubTabReader, params)
+	}
+}
+
+func TestHubFourTabsAndInteractions(t *testing.T) {
+	h := newMoyuHandler()
+	defer h.Close()
+	host := newFakeHost(t.TempDir())
+	// Disable network feeds for deterministic offline test
+	cfg := h.getConfig()
+	cfg.EnableNetworkFeeds = false
+	h.applyConfigUpdates(cfg, nil, 0)
+	h.SetHost(host)
+	ctx := context.Background()
+
+	vm, err := h.OpenView(ctx, pluginsdk.ViewOpenRequest{
+		SessionID: "hub-1",
+		ViewID:    viewIDHub,
+	})
+	if err != nil {
+		t.Fatalf("OpenView hub failed: %v", err)
+	}
+	if len(vm.Tabs) != 4 || vm.ActiveTab != hubTabDashboard {
+		t.Fatalf("unexpected hub tabs/active: %v / %s", vm.Tabs, vm.ActiveTab)
+	}
+
+	// Switch to reader tab and flip page
+	res, err := h.HandleViewEvent(ctx, pluginsdk.ViewEvent{
+		SessionID: "hub-1",
+		ViewID:    viewIDHub,
+		Type:      pluginsdk.ViewEventTab,
+		TargetID:  hubTabReader,
+	})
+	if err != nil || res.View == nil || res.View.ActiveTab != hubTabReader {
+		t.Fatalf("switch to reader failed: %v", err)
+	}
+	if res.View.Layout != pluginsdk.ViewLayoutListDetail {
+		t.Fatalf("expected reader list-detail layout, got %s", res.View.Layout)
+	}
+	if _, err := h.HandleViewEvent(ctx, pluginsdk.ViewEvent{
+		SessionID: "hub-1",
+		ViewID:    viewIDHub,
+		Type:      pluginsdk.ViewEventAction,
+		TargetID:  "reader-next",
+	}); err != nil {
+		t.Fatalf("reader-next action failed: %v", err)
+	}
+
+	// Switch to feeds tab
+	res, err = h.HandleViewEvent(ctx, pluginsdk.ViewEvent{
+		SessionID: "hub-1",
+		ViewID:    viewIDHub,
+		Type:      pluginsdk.ViewEventTab,
+		TargetID:  hubTabFeeds,
+	})
+	if err != nil || res.View == nil || res.View.ActiveTab != hubTabFeeds {
+		t.Fatalf("switch to feeds failed: %v", err)
+	}
+
+	// Switch to games tab and interact with 2048, xiuxian, wordle
+	res, err = h.HandleViewEvent(ctx, pluginsdk.ViewEvent{
+		SessionID: "hub-1",
+		ViewID:    viewIDHub,
+		Type:      pluginsdk.ViewEventTab,
+		TargetID:  hubTabGames,
+	})
+	if err != nil || res.View == nil || res.View.ActiveTab != hubTabGames {
+		t.Fatalf("switch to games failed: %v", err)
+	}
+	if _, err := h.HandleViewEvent(ctx, pluginsdk.ViewEvent{
+		SessionID: "hub-1", ViewID: viewIDHub, Type: pluginsdk.ViewEventAction, TargetID: "game-2048-left",
+	}); err != nil {
+		t.Fatalf("2048 left failed: %v", err)
+	}
+	if _, err := h.HandleViewEvent(ctx, pluginsdk.ViewEvent{
+		SessionID: "hub-1", ViewID: viewIDHub, Type: pluginsdk.ViewEventAction, TargetID: "game-select-xiuxian",
+	}); err != nil {
+		t.Fatalf("select xiuxian failed: %v", err)
+	}
+	if _, err := h.HandleViewEvent(ctx, pluginsdk.ViewEvent{
+		SessionID: "hub-1", ViewID: viewIDHub, Type: pluginsdk.ViewEventAction, TargetID: "game-xx-meditate",
+	}); err != nil {
+		t.Fatalf("xiuxian meditate failed: %v", err)
+	}
+	res, err = h.HandleViewEvent(ctx, pluginsdk.ViewEvent{
+		SessionID: "hub-1", ViewID: viewIDHub, Type: pluginsdk.ViewEventAction, TargetID: "game-select-wordle",
+	})
+	if err != nil || res.View == nil || res.View.InlineInputSubmitID != "game-wordle-guess" {
+		t.Fatalf("expected wordle inline input, got %+v err=%v", res.View, err)
+	}
+	if _, err := h.HandleViewEvent(ctx, pluginsdk.ViewEvent{
+		SessionID: "hub-1", ViewID: viewIDHub, Type: pluginsdk.ViewEventAction, TargetID: "game-wordle-guess", Value: "CRANE",
+	}); err != nil {
+		t.Fatalf("wordle guess failed: %v", err)
+	}
+}
+
+func TestSettingsViewCoversAllManifestFieldsAndPersists(t *testing.T) {
+	h := newMoyuHandler()
+	defer h.Close()
+	host := newFakeHost(t.TempDir())
+	h.SetHost(host)
+	ctx := context.Background()
+
+	// Collect all control IDs across all 4 settings tabs
+	seen := map[string]bool{}
+	var collect func(blocks []pluginsdk.ViewBlock)
+	collect = func(blocks []pluginsdk.ViewBlock) {
+		for _, b := range blocks {
+			if b.Control != nil && b.Control.ID != "" {
+				seen[b.Control.ID] = true
+			}
+			collect(b.Children)
+		}
+	}
+	for _, tab := range []string{stabWork, stabFloat, stabReader, stabHealth} {
+		vm, err := h.OpenView(ctx, pluginsdk.ViewOpenRequest{
+			SessionID: "set-" + tab,
+			ViewID:    viewIDSettings,
+			Params:    map[string]string{"tab": tab},
+		})
+		if err != nil {
+			t.Fatalf("OpenView settings/%s failed: %v", tab, err)
+		}
+		collect(vm.Blocks)
+	}
+
+	defMap := DefaultConfig().ToSettingsMap()
+	for key := range defMap {
+		if !seen[key] {
+			t.Errorf("settings view is missing control for manifest field %q", key)
+		}
+	}
+
+	// Change a setting and verify persistence
+	_, err := h.HandleViewEvent(ctx, pluginsdk.ViewEvent{
+		SessionID: "set-work",
+		ViewID:    viewIDSettings,
+		Type:      pluginsdk.ViewEventChange,
+		TargetID:  "monthlySalary",
+		Value:     "25000",
+	})
+	if err != nil {
+		t.Fatalf("settings change failed: %v", err)
+	}
+	if h.getConfig().MonthlySalary != 25000 {
+		t.Fatalf("expected monthlySalary 25000, got %v", h.getConfig().MonthlySalary)
+	}
+	host.waitForCall(t, "settings.set")
+	if v, ok := host.settingValue("monthlySalary"); !ok || v != float64(25000) {
+		t.Fatalf("expected monthlySalary persisted as 25000, got %v (ok=%v)", v, ok)
+	}
+
+	// Reset all defaults
+	if _, err := h.HandleViewEvent(ctx, pluginsdk.ViewEvent{
+		SessionID: "set-work",
+		ViewID:    viewIDSettings,
+		Type:      pluginsdk.ViewEventAction,
+		TargetID:  "reset-all",
+	}); err != nil {
+		t.Fatalf("reset-all failed: %v", err)
+	}
+	if h.getConfig().MonthlySalary != DefaultConfig().MonthlySalary {
+		t.Fatalf("expected monthlySalary reset to default, got %v", h.getConfig().MonthlySalary)
+	}
+}

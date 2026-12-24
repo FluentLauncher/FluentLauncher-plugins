@@ -1,0 +1,437 @@
+{
+  "id": "official.moyu",
+  "name": "摸鱼助手",
+  "version": "1.0.0",
+  "protocolVersion": 1,
+  "executable": "moyu.exe",
+  "settingsView": "settings",
+  "backgroundStartup": true,
+  "keywords": [
+    "moyu",
+    "my",
+    "摸鱼",
+    "下班",
+    "小说",
+    "热榜"
+  ],
+  "permissions": [
+    "network"
+  ],
+  "description": "原生轻量摸鱼插件：支持下班/发薪/节假日倒计时与实时薪资看板、本地 TXT/MD/EPUB 隐蔽阅读器（桌面透明单行浮窗、代码日志伪装与任务栏内嵌）、文本轻热榜/自定义 RSS、极简小游戏（2048/摸鱼修仙/猜词）、全局一键老板键、防共享屏幕捕获与会议自动隐身。",
+  "icon": "assets/icon.png",
+  "author": "FluentLauncher",
+  "homepage": "https://github.com/FluentLauncher/FluentLauncher-plugins",
+  "usage": "输入 moyu / my / 摸鱼 速览下班倒计时与今日已赚并打开独立面板；在「设置 → 快捷键」启用老板键（推荐 Alt+Shift+H）与翻页键后，可一键瞬隐/恢复所有摸鱼窗口与浮窗。",
+  "hostServices": [
+    "ui.notify",
+    "settings.get",
+    "settings.set",
+    "clipboard.writeText",
+    "dialogs.open",
+    "shell.open",
+    "view.open",
+    "view.update",
+    "view.close"
+  ],
+  "commands": [
+    {
+      "id": "boss-key",
+      "title": "老板键（一键隐身/恢复）",
+      "description": "瞬间隐藏所有摸鱼浮窗、关闭独立窗口并暂停计时；再按一次无损恢复",
+      "scope": "global",
+      "defaultShortcuts": [
+        "Alt+Shift+H"
+      ],
+      "activation": "invoke"
+    },
+    {
+      "id": "open-hub",
+      "title": "打开摸鱼独立面板",
+      "description": "在可置顶独立窗口中打开摸鱼看板、书架阅读、热榜与小游戏",
+      "scope": "global",
+      "defaultShortcuts": [
+        "Alt+Shift+M"
+      ],
+      "activation": "invoke"
+    },
+    {
+      "id": "toggle-reader-bar",
+      "title": "显示/隐藏隐蔽浮窗条",
+      "description": "切换桌面透明摸鱼浮窗（阅读条/倒计时/热榜）的显示与隐藏",
+      "scope": "global",
+      "defaultShortcuts": [],
+      "activation": "invoke"
+    },
+    {
+      "id": "toggle-taskbar",
+      "title": "显示/隐藏任务栏摸鱼条",
+      "description": "切换 Win11 任务栏内嵌单行摸鱼条的显示与隐藏",
+      "scope": "global",
+      "defaultShortcuts": [],
+      "activation": "invoke"
+    },
+    {
+      "id": "reader-next",
+      "title": "隐蔽阅读：下一行/页",
+      "description": "不切换窗口焦点，直接向后翻阅隐蔽阅读条",
+      "scope": "global",
+      "defaultShortcuts": [
+        "Alt+Right"
+      ],
+      "activation": "invoke"
+    },
+    {
+      "id": "reader-prev",
+      "title": "隐蔽阅读：上一行/页",
+      "description": "不切换窗口焦点，直接向前翻阅隐蔽阅读条",
+      "scope": "global",
+      "defaultShortcuts": [
+        "Alt+Left"
+      ],
+      "activation": "invoke"
+    },
+    {
+      "id": "toggle-disguise",
+      "title": "切换浮窗伪装皮肤",
+      "description": "在透明纯文、代码日志伪装与主题卡片三种风格间循环切换",
+      "scope": "global",
+      "defaultShortcuts": [],
+      "activation": "invoke"
+    },
+    {
+      "id": "toggle-clickthrough",
+      "title": "切换浮窗鼠标穿透",
+      "description": "开启后鼠标点击直接穿透隐蔽浮窗，避免误操作",
+      "scope": "global",
+      "defaultShortcuts": [],
+      "activation": "invoke"
+    }
+  ],
+  "settings": [
+    {
+      "id": "workStart",
+      "group": "工作与薪资",
+      "title": "上班时间",
+      "description": "24 小时制 HH:MM，默认 09:00",
+      "type": "text",
+      "default": "09:00"
+    },
+    {
+      "id": "workEnd",
+      "group": "工作与薪资",
+      "title": "下班时间",
+      "description": "24 小时制 HH:MM，默认 18:00",
+      "type": "text",
+      "default": "18:00"
+    },
+    {
+      "id": "lunchStart",
+      "group": "工作与薪资",
+      "title": "午休开始时间",
+      "description": "24 小时制 HH:MM，默认 12:00",
+      "type": "text",
+      "default": "12:00"
+    },
+    {
+      "id": "lunchEnd",
+      "group": "工作与薪资",
+      "title": "午休结束时间",
+      "description": "24 小时制 HH:MM，默认 13:30",
+      "type": "text",
+      "default": "13:30"
+    },
+    {
+      "id": "workSchedule",
+      "group": "工作与薪资",
+      "title": "休假制度",
+      "description": "double 双休 / big_small 大小周 / single 单休",
+      "type": "choice",
+      "options": [
+        "double",
+        "big_small",
+        "single"
+      ],
+      "default": "double"
+    },
+    {
+      "id": "payDay",
+      "group": "工作与薪资",
+      "title": "每月发薪日",
+      "description": "1 ~ 31 日，超出当月天数按月末计算",
+      "type": "number",
+      "min": 1,
+      "max": 31,
+      "default": 15
+    },
+    {
+      "id": "monthlySalary",
+      "group": "工作与薪资",
+      "title": "月薪参考（仅本地计算）",
+      "description": "用于估算今日已赚与带薪摸鱼收益，设为 0 则隐藏金额",
+      "type": "number",
+      "min": 0,
+      "max": 1000000,
+      "default": 15000
+    },
+    {
+      "id": "workDaysPerMonth",
+      "group": "工作与薪资",
+      "title": "月计薪天数",
+      "description": "默认 21.75 天，用于折算日薪与每秒薪资",
+      "type": "number",
+      "min": 10,
+      "max": 31,
+      "default": 21.75
+    },
+    {
+      "id": "showSalary",
+      "group": "工作与薪资",
+      "title": "显示实时薪资统计",
+      "description": "关闭后看板和搜索结果仅显示倒计时与进度，不显示具体金额",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "showFloat",
+      "group": "浮窗与隐蔽",
+      "title": "显示桌面隐蔽浮窗",
+      "description": "在桌面显示不抢焦点、不上任务栏的轻量透明摸鱼条",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "id": "showTaskbar",
+      "group": "浮窗与隐蔽",
+      "title": "内嵌到 Win11 任务栏",
+      "description": "在任务栏空白区稳定嵌入单行摸鱼条",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "id": "floatMode",
+      "group": "浮窗与隐蔽",
+      "title": "浮窗展示内容",
+      "description": "reader 小说阅读 / countdown 倒计时与薪资 / feed 热榜标题",
+      "type": "choice",
+      "options": [
+        "reader",
+        "countdown",
+        "feed"
+      ],
+      "default": "reader"
+    },
+    {
+      "id": "floatStyle",
+      "group": "浮窗与隐蔽",
+      "title": "浮窗伪装皮肤",
+      "description": "transparent 极简纯文 / code_log 代码日志伪装 / card 跟随主题卡片",
+      "type": "choice",
+      "options": [
+        "transparent",
+        "code_log",
+        "card"
+      ],
+      "default": "code_log"
+    },
+    {
+      "id": "floatWidth",
+      "group": "浮窗与隐蔽",
+      "title": "浮窗宽度（DIP）",
+      "description": "260 ~ 960，默认 480",
+      "type": "number",
+      "min": 260,
+      "max": 960,
+      "default": 480
+    },
+    {
+      "id": "floatLines",
+      "group": "浮窗与隐蔽",
+      "title": "浮窗显示行数",
+      "description": "1 ~ 4 行，单行最隐蔽",
+      "type": "number",
+      "min": 1,
+      "max": 4,
+      "default": 1
+    },
+    {
+      "id": "floatFontSize",
+      "group": "浮窗与隐蔽",
+      "title": "浮窗字号（DIP）",
+      "description": "10 ~ 22，默认 13",
+      "type": "number",
+      "min": 10,
+      "max": 22,
+      "default": 13
+    },
+    {
+      "id": "opacity",
+      "group": "浮窗与隐蔽",
+      "title": "浮窗不透明度",
+      "description": "0.15 ~ 1.0，鼠标悬停时保持清晰",
+      "type": "number",
+      "min": 0.15,
+      "max": 1,
+      "default": 0.82
+    },
+    {
+      "id": "fadeOnLeave",
+      "group": "浮窗与隐蔽",
+      "title": "鼠标移出自动变淡",
+      "description": "鼠标离开浮窗后自动降至下方待机透明度，提升隐蔽性",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "idleOpacity",
+      "group": "浮窗与隐蔽",
+      "title": "移出后待机透明度",
+      "description": "0.0 ~ 0.6，设为 0 时鼠标移开完全隐身",
+      "type": "number",
+      "min": 0,
+      "max": 0.6,
+      "default": 0.22
+    },
+    {
+      "id": "excludeFromCapture",
+      "group": "浮窗与隐蔽",
+      "title": "防共享屏幕与截屏捕获",
+      "description": "启用 WDA_EXCLUDEFROMCAPTURE，会议投屏和系统截图不会拍到摸鱼浮窗",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "autoHideMeeting",
+      "group": "浮窗与隐蔽",
+      "title": "会议/全屏演示自动隐身",
+      "description": "检测到全屏窗口或常见会议/录屏软件前台活跃时自动隐身",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "bossRestoreHub",
+      "group": "浮窗与隐蔽",
+      "title": "老板键恢复时重开独立面板",
+      "description": "若触发老板键前独立窗口已打开，恢复时同步重新弹出",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "lockPosition",
+      "group": "浮窗与隐蔽",
+      "title": "锁定浮窗位置",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "id": "clickThrough",
+      "group": "浮窗与隐蔽",
+      "title": "浮窗鼠标穿透",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "id": "taskbarWidth",
+      "group": "任务栏设置",
+      "title": "任务栏摸鱼条宽度（DIP）",
+      "description": "140 ~ 480，默认 240",
+      "type": "number",
+      "min": 140,
+      "max": 480,
+      "default": 240
+    },
+    {
+      "id": "taskbarFontSize",
+      "group": "任务栏设置",
+      "title": "任务栏字号（DIP）",
+      "description": "9 ~ 16，默认 11",
+      "type": "number",
+      "min": 9,
+      "max": 16,
+      "default": 11
+    },
+    {
+      "id": "taskbarOffsetX",
+      "group": "任务栏设置",
+      "title": "任务栏水平偏移（像素）",
+      "description": "正值向右、负值向左微调嵌入位置",
+      "type": "number",
+      "min": -800,
+      "max": 800,
+      "default": 0
+    },
+    {
+      "id": "readerCharsPerPage",
+      "group": "阅读与热榜",
+      "title": "单行/单页字符数",
+      "description": "控制浮窗每次翻页显示的字数（16 ~ 120）",
+      "type": "number",
+      "min": 16,
+      "max": 120,
+      "default": 36
+    },
+    {
+      "id": "readerAutoScrollSec",
+      "group": "阅读与热榜",
+      "title": "自动翻页间隔（秒）",
+      "description": "0 表示关闭自动翻页；推荐 5 ~ 15 秒",
+      "type": "number",
+      "min": 0,
+      "max": 120,
+      "default": 0
+    },
+    {
+      "id": "readerTextColor",
+      "group": "阅读与隐蔽",
+      "title": "自定义浮窗文字颜色",
+      "description": "十六进制如 #8A9BA8，留空自动跟随主题",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "id": "enableNetworkFeeds",
+      "group": "阅读与热榜",
+      "title": "启用在线轻热榜与 RSS",
+      "description": "关闭时保持 100% 离线，仅使用本地阅读、看板与小游戏",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "id": "customRssUrls",
+      "group": "阅读与热榜",
+      "title": "自定义 RSS / Atom 订阅地址",
+      "description": "多个地址用逗号或换行分隔",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "id": "waterReminderMin",
+      "group": "健康与提醒",
+      "title": "喝水提醒间隔（分钟）",
+      "description": "0 表示关闭，推荐 45 或 60 分钟",
+      "type": "number",
+      "min": 0,
+      "max": 240,
+      "default": 60
+    },
+    {
+      "id": "standReminderMin",
+      "group": "健康与提醒",
+      "title": "护眼/站立提醒间隔（分钟）",
+      "description": "0 表示关闭，推荐 60 或 90 分钟",
+      "type": "number",
+      "min": 0,
+      "max": 240,
+      "default": 0
+    },
+    {
+      "id": "offWorkAlertMin",
+      "group": "健康与提醒",
+      "title": "下班前提醒（分钟）",
+      "description": "距离下班还有几分钟时推送一次通知，0 表示关闭",
+      "type": "number",
+      "min": 0,
+      "max": 60,
+      "default": 10
+    }
+  ]
+}

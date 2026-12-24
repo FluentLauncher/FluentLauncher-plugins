@@ -785,6 +785,10 @@ func (v *viewManager) populateReaderView(vm *pluginsdk.ViewModel, sess *viewSess
 		bodyText = strings.Join(page.Lines, "\n")
 	}
 
+	vm.HeaderActions = append([]pluginsdk.ViewButton{
+		{ID: "reader-import", Title: tr(lang, "导入书籍", "匯入書籍", "Import Book"), Icon: pluginsdk.IconBook},
+	}, vm.HeaderActions...)
+
 	blocks := []pluginsdk.ViewBlock{
 		{Kind: pluginsdk.BlockHeading, Title: chapterLabel, Subtitle: page.BookTitle},
 		{Kind: pluginsdk.BlockBadges, Badges: []string{
@@ -792,7 +796,16 @@ func (v *viewManager) populateReaderView(vm *pluginsdk.ViewModel, sess *viewSess
 			fmt.Sprintf("%d / %d", page.Offset, page.TotalRunes),
 			strings.ToUpper(activeFormat),
 		}},
-		{Kind: pluginsdk.BlockSection, Text: bodyText, Selectable: true},
+		{
+			Kind: pluginsdk.BlockButtons,
+			Buttons: []pluginsdk.ViewButton{
+				{ID: "reader-import", Title: tr(lang, "导入 TXT/MD/EPUB", "匯入 TXT/MD/EPUB", "Import Book"), Icon: pluginsdk.IconBook},
+				{ID: "reader-prev", Title: tr(lang, "上一页", "上一頁", "Prev Page")},
+				{ID: "reader-next", Title: tr(lang, "下一页", "下一頁", "Next Page")},
+				{ID: "reader-send-float", Title: tr(lang, "发送到浮窗阅读", "傳送到浮窗閱讀", "Send to Bar")},
+				{ID: "reader-remove", Title: tr(lang, "移除当前书", "移除目前書", "Remove Book"), Icon: pluginsdk.IconTrash, Disabled: activeFormat == "builtin"},
+			},
+		},
 	}
 
 	if q := strings.TrimSpace(sess.readerSearch); q != "" {
@@ -827,16 +840,7 @@ func (v *viewManager) populateReaderView(vm *pluginsdk.ViewModel, sess *viewSess
 		}
 	}
 
-	blocks = append(blocks, pluginsdk.ViewBlock{
-		Kind: pluginsdk.BlockButtons,
-		Buttons: []pluginsdk.ViewButton{
-			{ID: "reader-import", Title: tr(lang, "导入 TXT/MD/EPUB", "匯入 TXT/MD/EPUB", "Import Book"), Icon: pluginsdk.IconBook},
-			{ID: "reader-prev", Title: tr(lang, "上一页", "上一頁", "Prev Page")},
-			{ID: "reader-next", Title: tr(lang, "下一页", "下一頁", "Next Page")},
-			{ID: "reader-send-float", Title: tr(lang, "发送到浮窗阅读", "傳送到浮窗閱讀", "Send to Bar")},
-			{ID: "reader-remove", Title: tr(lang, "移除当前书", "移除目前書", "Remove Book"), Icon: pluginsdk.IconTrash, Disabled: activeFormat == "builtin"},
-		},
-	})
+	blocks = append(blocks, pluginsdk.ViewBlock{Kind: pluginsdk.BlockSection, Text: bodyText, Selectable: true})
 	vm.Blocks = blocks
 }
 
@@ -917,23 +921,30 @@ func (v *viewManager) populateFeedsView(vm *pluginsdk.ViewModel, sess *viewSessi
 		blocks = append(blocks,
 			pluginsdk.ViewBlock{Kind: pluginsdk.BlockHeading, Title: selected.Title},
 			pluginsdk.ViewBlock{Kind: pluginsdk.BlockBadges, Badges: badges},
+			pluginsdk.ViewBlock{
+				Kind: pluginsdk.BlockButtons,
+				Buttons: []pluginsdk.ViewButton{
+					{ID: "feed-open-url", Title: tr(lang, "浏览器打开原文", "瀏覽器開啟原文", "Open in Browser"), Icon: pluginsdk.IconExternal, Disabled: selected.URL == ""},
+					{ID: "feed-send-float", Title: tr(lang, "发送到浮窗轮播", "傳送到浮窗輪播", "Send to Bar Ticker")},
+					{ID: "feed-refresh", Title: tr(lang, "刷新", "重新整理", "Refresh"), Icon: pluginsdk.IconRefresh},
+				},
+			},
 			pluginsdk.ViewBlock{Kind: pluginsdk.BlockSection, Text: summary, Selectable: true},
 		)
 	} else if !sess.feedLoading {
-		blocks = append(blocks, pluginsdk.ViewBlock{
-			Kind: pluginsdk.BlockSection,
-			Text: tr(lang, "点击刷新获取纯文本轻热榜。", "點擊重新整理取得純文字輕熱榜。", "Click Refresh to load text-only headlines."),
-		})
+		blocks = append(blocks,
+			pluginsdk.ViewBlock{
+				Kind: pluginsdk.BlockButtons,
+				Buttons: []pluginsdk.ViewButton{
+					{ID: "feed-refresh", Title: tr(lang, "刷新", "重新整理", "Refresh"), Icon: pluginsdk.IconRefresh},
+				},
+			},
+			pluginsdk.ViewBlock{
+				Kind: pluginsdk.BlockSection,
+				Text: tr(lang, "点击刷新获取纯文本轻热榜。", "點擊重新整理取得純文字輕熱榜。", "Click Refresh to load text-only headlines."),
+			},
+		)
 	}
-
-	blocks = append(blocks, pluginsdk.ViewBlock{
-		Kind: pluginsdk.BlockButtons,
-		Buttons: []pluginsdk.ViewButton{
-			{ID: "feed-open-url", Title: tr(lang, "浏览器打开原文", "瀏覽器開啟原文", "Open in Browser"), Icon: pluginsdk.IconExternal, Disabled: selected == nil || selected.URL == ""},
-			{ID: "feed-send-float", Title: tr(lang, "发送到浮窗轮播", "傳送到浮窗輪播", "Send to Bar Ticker")},
-			{ID: "feed-refresh", Title: tr(lang, "刷新", "重新整理", "Refresh"), Icon: pluginsdk.IconRefresh},
-		},
-	})
 	vm.Blocks = blocks
 }
 

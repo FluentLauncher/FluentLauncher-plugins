@@ -70,7 +70,7 @@ func (v *viewManager) buildSettingsModel(sess *viewSession, cfg Config) pluginsd
 	case stabFloat:
 		vm.Blocks = buildMoyuSettingsFloatBlocks(cfg, lang)
 	case stabReader:
-		vm.Blocks = buildMoyuSettingsReaderBlocks(cfg, lang)
+		vm.Blocks = buildMoyuSettingsReaderBlocks(cfg, len(v.handler.reader.Books()), lang)
 	case stabHealth:
 		vm.Blocks = buildMoyuSettingsHealthBlocks(cfg, lang)
 	default:
@@ -265,8 +265,27 @@ func buildMoyuSettingsFloatBlocks(cfg Config, lang langCode) []pluginsdk.ViewBlo
 	}
 }
 
-func buildMoyuSettingsReaderBlocks(cfg Config, lang langCode) []pluginsdk.ViewBlock {
+func buildMoyuSettingsReaderBlocks(cfg Config, bookCount int, lang langCode) []pluginsdk.ViewBlock {
 	return []pluginsdk.ViewBlock{
+		{
+			Kind: pluginsdk.BlockButtons,
+			Buttons: []pluginsdk.ViewButton{
+				{
+					ID:    "reader-import",
+					Title: tr(lang, "导入本地书籍（TXT / MD / EPUB）", "匯入本機書籍（TXT / MD / EPUB）", "Import Local Book (TXT / MD / EPUB)"),
+					Icon:  pluginsdk.IconBook,
+				},
+			},
+		},
+		{
+			Kind:  pluginsdk.BlockCallout,
+			Tone:  "info",
+			Title: tr(lang, "当前书架", "目前書架", "Bookshelf"),
+			Text: tr(lang,
+				"已收录 "+strconv.Itoa(bookCount)+" 本书籍；也可在「主面板 → 隐蔽阅读」顶部随时导入、切换章节与搜索。",
+				"已收錄 "+strconv.Itoa(bookCount)+" 本書籍；也可在「主面板 → 隱蔽閱讀」頂部隨時匯入、切換章節與搜尋。",
+				strconv.Itoa(bookCount)+" book(s) in bookshelf. You can also import, switch chapters, and search in Hub → Reader."),
+		},
 		{
 			Kind:    pluginsdk.BlockGrid,
 			ID:      "reader-settings-grid",
@@ -373,6 +392,10 @@ func (v *viewManager) handleSettingsEvent(ctx context.Context, event pluginsdk.V
 			def := DefaultConfig()
 			v.handler.applyConfigUpdates(def, def.ToSettingsMap(), 0)
 			v.handler.views.pushAll()
+			return v.renderSession(event.SessionID), nil
+		case "reader-import":
+			v.importBookSync(ctx)
+			v.pushReaderIfOpen()
 			return v.renderSession(event.SessionID), nil
 		}
 		return v.renderSession(event.SessionID), nil

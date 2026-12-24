@@ -184,22 +184,6 @@ func (c *bgraCanvas) fillCircle(cx, cy, radius float64, rgb uint32, alpha uint8)
 	}
 }
 
-func (c *bgraCanvas) drawProgressBar(x, y, w, h int, pct float64, trackRGB uint32, trackAlpha uint8, fillRGB uint32) {
-	if w <= 0 || h <= 0 {
-		return
-	}
-	r := float64(h) * 0.5
-	c.fillRoundedRect(x, y, w, h, r, trackRGB, trackAlpha)
-	pct = clampFloat(pct, 0, 100)
-	fw := int(math.Round(float64(w) * pct / 100.0))
-	if pct > 0 && fw < h {
-		fw = min(w, h)
-	}
-	if fw > 0 {
-		c.fillRoundedRect(x, y, fw, h, r, fillRGB, 240)
-	}
-}
-
 type floatSize struct {
 	w, h int
 }
@@ -225,10 +209,6 @@ func measureFloatSize(cfg Config, scale float64) floatSize {
 		padYDip = 10
 	}
 	hDip := padYDip*2 + cfg.FloatLines*lineHDip
-	if cfg.FloatStyle == floatStyleCard && cfg.FloatLines >= 1 {
-		// Reserve a subtle sliver for the optional accent progress bar.
-		hDip += 3
-	}
 	return floatSize{
 		w: max(120, dip(wDip, scale)),
 		h: max(24, dip(hDip, scale)),
@@ -465,18 +445,6 @@ func renderFloatSurface(surf *layeredSurface, cfg Config, t pluginsdk.Theme, lan
 		}
 		cv.fillRoundedPlate(0, 0, surf.w, surf.h, radius, t.Background, t.GradientEnd, fillAlpha, t.Border, borderAlpha)
 
-		pct, hasPct := extractProgressPct(subtitle)
-		if hasPct {
-			padX := dip(12, scale)
-			barH := max(2, dip(3, scale))
-			barY := surf.h - dip(6, scale)
-			trackAlpha := uint8(55)
-			if !t.Dark {
-				trackAlpha = 40
-			}
-			cv.drawProgressBar(padX, barY, surf.w-padX*2, barH, pct, t.Border, trackAlpha, t.Accent)
-		}
-
 		tp := surf.beginText()
 		if tp == nil {
 			return
@@ -488,12 +456,8 @@ func renderFloatSurface(surf *layeredSurface, cfg Config, t pluginsdk.Theme, lan
 		if subtitle != "" && surf.w >= dip(280, scale) {
 			subW = float32(dip(60, scale))
 		}
-		contentH := float32(surf.h)
-		if hasPct {
-			contentH -= float32(dip(5, scale))
-		}
 		totalTextH := lineH * float32(len(lines))
-		startY := (contentH - totalTextH) * 0.5
+		startY := (float32(surf.h) - totalTextH) * 0.5
 		for i, ln := range lines {
 			y := startY + float32(i)*lineH
 			w := float32(surf.w) - padX*2

@@ -37,18 +37,20 @@ func normalizeSettingsTab(tab string) string {
 	}
 }
 
+func formatNumericText(v float64) string {
+	if math.Abs(v-math.Round(v)) < 1e-6 {
+		return strconv.FormatInt(int64(math.Round(v)), 10)
+	}
+	return strconv.FormatFloat(v, 'f', -1, 64)
+}
+
 func (v *viewManager) buildSettingsModel(sess *viewSession, cfg Config) pluginsdk.ViewModel {
 	lang := v.handler.getLang()
 	tab := normalizeSettingsTab(sess.activeTab)
 
-	floatBtnTitle := tr(lang, "显示浮窗", "顯示浮窗", "Show Bar")
-	if cfg.ShowFloat {
-		floatBtnTitle = tr(lang, "隐藏浮窗", "隱藏浮窗", "Hide Bar")
-	}
-
 	vm := pluginsdk.ViewModel{
 		ViewID:     viewIDSettings,
-		Title:      tr(lang, "摸鱼助手设置", "摸魚助手設定", "Moyu Settings"),
+		Title:      tr(lang, "设置", "設定", "Settings"),
 		Layout:     pluginsdk.ViewLayoutCard,
 		Detachable: true,
 		StatusText: tr(lang, "所有修改实时生效", "所有修改即時生效", "Changes apply immediately"),
@@ -59,10 +61,6 @@ func (v *viewManager) buildSettingsModel(sess *viewSession, cfg Config) pluginsd
 			{ID: stabHealth, Title: tr(lang, "健康与提醒", "健康與提醒", "Health & Alerts")},
 		},
 		ActiveTab: tab,
-		HeaderActions: []pluginsdk.ViewButton{
-			{ID: "toggle-float", Title: floatBtnTitle},
-			{ID: "open-hub", Title: tr(lang, "打开摸鱼面板", "開啟摸魚面板", "Open Hub")},
-		},
 		FooterActions: []pluginsdk.ViewButton{
 			{ID: "reset-all", Title: tr(lang, "恢复默认设置", "恢復預設設定", "Reset Defaults"), Tone: "subtle"},
 		},
@@ -87,7 +85,7 @@ func buildMoyuSettingsWorkBlocks(cfg Config, lang langCode) []pluginsdk.ViewBloc
 			Kind:    pluginsdk.BlockGrid,
 			ID:      "work-time-grid",
 			Title:   tr(lang, "作息时间（24 小时制 HH:MM）", "作息時間（24 小時制 HH:MM）", "Work Hours (24h HH:MM)"),
-			Columns: 2,
+			Columns: 1,
 			Children: []pluginsdk.ViewBlock{
 				pluginsdk.TextControl("workStart",
 					tr(lang, "上班时间", "上班時間", "Work Start"),
@@ -111,7 +109,7 @@ func buildMoyuSettingsWorkBlocks(cfg Config, lang langCode) []pluginsdk.ViewBloc
 			Kind:    pluginsdk.BlockGrid,
 			ID:      "work-salary-grid",
 			Title:   tr(lang, "休假与薪资估算（仅本地计算）", "休假與薪資估算（僅本機計算）", "Schedule & Salary (Local Only)"),
-			Columns: 2,
+			Columns: 1,
 			Children: []pluginsdk.ViewBlock{
 				pluginsdk.SelectControl("workSchedule",
 					tr(lang, "休假制度", "休假制度", "Weekend Schedule"),
@@ -121,27 +119,18 @@ func buildMoyuSettingsWorkBlocks(cfg Config, lang langCode) []pluginsdk.ViewBloc
 						{Value: scheduleBigSmall, Label: tr(lang, "大小周", "大小週", "Alternating Week")},
 						{Value: scheduleSingle, Label: tr(lang, "单休", "單休", "Single Rest Day")},
 					}),
-				pluginsdk.ControlBlock(pluginsdk.ViewControl{
-					ID: "payDay", Kind: pluginsdk.ControlNumber,
-					Title:       tr(lang, "每月发薪日", "每月發薪日", "Monthly Payday"),
-					Description: tr(lang, "1 ~ 31 日，超出月末自动按月末算", "1 ~ 31 日，超出月末自動按月末算", "Day 1–31 (clamped to month end)"),
-					NumberValue: float64(cfg.PayDay),
-					Min:         pluginsdk.Float64(1), Max: pluginsdk.Float64(31), Step: pluginsdk.Float64(1),
-				}),
-				pluginsdk.ControlBlock(pluginsdk.ViewControl{
-					ID: "monthlySalary", Kind: pluginsdk.ControlNumber,
-					Title:       tr(lang, "月薪参考", "月薪參考", "Monthly Salary"),
-					Description: tr(lang, "设为 0 隐藏具体金额", "設為 0 隱藏具體金額", "Set 0 to hide amounts"),
-					NumberValue: cfg.MonthlySalary,
-					Min:         pluginsdk.Float64(0), Max: pluginsdk.Float64(1000000), Step: pluginsdk.Float64(500),
-				}),
-				pluginsdk.ControlBlock(pluginsdk.ViewControl{
-					ID: "workDaysPerMonth", Kind: pluginsdk.ControlNumber,
-					Title:       tr(lang, "月计薪天数", "月計薪天數", "Work Days / Month"),
-					Description: tr(lang, "默认 21.75 天", "預設 21.75 天", "Default 21.75"),
-					NumberValue: cfg.WorkDaysPerMonth,
-					Min:         pluginsdk.Float64(10), Max: pluginsdk.Float64(31), Step: pluginsdk.Float64(0.25),
-				}),
+				pluginsdk.SliderControl("payDay",
+					tr(lang, "每月发薪日", "每月發薪日", "Monthly Payday"),
+					tr(lang, "1 ~ 31 日，超出月末自动按月末算", "1 ~ 31 日，超出月末自動按月末算", "Day 1–31 (clamped to month end)"),
+					float64(cfg.PayDay), 1, 31, 1, tr(lang, " 日", " 日", "")),
+				pluginsdk.TextControl("monthlySalary",
+					tr(lang, "月薪参考（元）", "月薪參考（元）", "Monthly Salary"),
+					tr(lang, "直接输入数字，设为 0 隐藏具体金额", "直接輸入數字，設為 0 隱藏具體金額", "Enter amount directly; 0 hides salary"),
+					formatNumericText(cfg.MonthlySalary), "15000"),
+				pluginsdk.TextControl("workDaysPerMonth",
+					tr(lang, "月计薪天数", "月計薪天數", "Work Days / Month"),
+					tr(lang, "10 ~ 31 天，默认 21.75", "10 ~ 31 天，預設 21.75", "10–31 days, default 21.75"),
+					formatNumericText(cfg.WorkDaysPerMonth), "21.75"),
 				pluginsdk.SwitchControl("showSalary",
 					tr(lang, "显示实时薪资统计", "顯示即時薪資統計", "Show Live Earnings"),
 					tr(lang, "关闭后看板和搜索结果仅展示倒计时与进度", "關閉後看板和搜尋結果僅展示倒數與進度", "When off, only countdowns and progress are shown"),
@@ -157,7 +146,7 @@ func buildMoyuSettingsFloatBlocks(cfg Config, lang langCode) []pluginsdk.ViewBlo
 			Kind:    pluginsdk.BlockGrid,
 			ID:      "float-switches",
 			Title:   tr(lang, "显示入口与模式", "顯示入口與模式", "Overlays & Mode"),
-			Columns: 2,
+			Columns: 1,
 			Children: []pluginsdk.ViewBlock{
 				pluginsdk.SwitchControl("showFloat",
 					tr(lang, "显示桌面隐蔽浮窗", "顯示桌面隱蔽浮窗", "Show Floating Bar"),
@@ -189,18 +178,18 @@ func buildMoyuSettingsFloatBlocks(cfg Config, lang langCode) []pluginsdk.ViewBlo
 			Kind:    pluginsdk.BlockGrid,
 			ID:      "float-layout-grid",
 			Title:   tr(lang, "尺寸与透明度", "尺寸與透明度", "Size & Opacity"),
-			Columns: 2,
+			Columns: 1,
 			Children: []pluginsdk.ViewBlock{
 				pluginsdk.SliderControl("floatWidth",
 					tr(lang, "浮窗宽度", "浮窗寬度", "Bar Width"),
-					"", float64(cfg.FloatWidth), 260, 960, 10, "px"),
+					"", float64(cfg.FloatWidth), 260, 960, 10, " px"),
 				pluginsdk.SliderControl("floatLines",
 					tr(lang, "浮窗显示行数", "浮窗顯示行數", "Visible Lines"),
 					tr(lang, "单行最隐蔽", "單行最隱蔽", "1 line is most discreet"),
-					float64(cfg.FloatLines), 1, 4, 1, ""),
+					float64(cfg.FloatLines), 1, 4, 1, tr(lang, " 行", " 行", "")),
 				pluginsdk.SliderControl("floatFontSize",
 					tr(lang, "浮窗字号", "浮窗字號", "Bar Font Size"),
-					"", float64(cfg.FloatFontSize), 10, 22, 1, "px"),
+					"", float64(cfg.FloatFontSize), 10, 22, 1, " px"),
 				pluginsdk.SliderControl("opacity",
 					tr(lang, "浮窗不透明度", "浮窗不透明度", "Active Opacity"),
 					tr(lang, "鼠标悬停时保持清晰", "滑鼠懸停時保持清晰", "Used while hovering"),
@@ -209,17 +198,24 @@ func buildMoyuSettingsFloatBlocks(cfg Config, lang langCode) []pluginsdk.ViewBlo
 					tr(lang, "鼠标移出自动变淡", "滑鼠移出自動變淡", "Fade on Pointer Leave"),
 					tr(lang, "移开后降至下方待机透明度", "移開後降至下方待機透明度", "Dim when pointer leaves the bar"),
 					cfg.FadeOnLeave),
-				pluginsdk.SliderControl("idleOpacity",
-					tr(lang, "移出后待机透明度", "移出後待機透明度", "Idle Opacity"),
-					tr(lang, "设为 0 移开完全隐身", "設為 0 移開完全隱身", "0 hides completely on idle"),
-					cfg.IdleOpacity, 0.0, 0.6, 0.02, ""),
+				pluginsdk.ControlBlock(pluginsdk.ViewControl{
+					ID:          "idleOpacity",
+					Kind:        pluginsdk.ControlSlider,
+					Title:       tr(lang, "移出后待机透明度", "移出後待機透明度", "Idle Opacity"),
+					Description: tr(lang, "设为 0 移开完全隐身", "設為 0 移開完全隱身", "0 hides completely on idle"),
+					Disabled:    !cfg.FadeOnLeave,
+					NumberValue: cfg.IdleOpacity,
+					Min:         pluginsdk.Float64(0.0),
+					Max:         pluginsdk.Float64(0.6),
+					Step:        pluginsdk.Float64(0.02),
+				}),
 			},
 		},
 		{
 			Kind:    pluginsdk.BlockGrid,
 			ID:      "float-stealth-grid",
 			Title:   tr(lang, "隐蔽与安全策略", "隱蔽與安全策略", "Stealth & Safety"),
-			Columns: 2,
+			Columns: 1,
 			Children: []pluginsdk.ViewBlock{
 				pluginsdk.SwitchControl("excludeFromCapture",
 					tr(lang, "防共享屏幕与截屏捕获", "防共享螢幕與截圖捕獲", "Exclude from Screen Capture"),
@@ -250,18 +246,18 @@ func buildMoyuSettingsFloatBlocks(cfg Config, lang langCode) []pluginsdk.ViewBlo
 				{
 					Kind:    pluginsdk.BlockGrid,
 					ID:      "taskbar-grid",
-					Columns: 3,
+					Columns: 1,
 					Children: []pluginsdk.ViewBlock{
 						pluginsdk.SliderControl("taskbarWidth",
 							tr(lang, "任务栏条宽度", "工作列條寬度", "Strip Width"),
-							"", float64(cfg.TaskbarWidth), 140, 480, 10, "px"),
+							"", float64(cfg.TaskbarWidth), 140, 480, 10, " px"),
 						pluginsdk.SliderControl("taskbarFontSize",
 							tr(lang, "任务栏字号", "工作列字號", "Font Size"),
-							"", float64(cfg.TaskbarFontSize), 9, 16, 1, "px"),
+							"", float64(cfg.TaskbarFontSize), 9, 16, 1, " px"),
 						pluginsdk.SliderControl("taskbarOffsetX",
 							tr(lang, "水平偏移", "水平偏移", "Horizontal Offset"),
 							tr(lang, "负左正右", "負左正右", "Negative left, positive right"),
-							float64(cfg.TaskbarOffsetX), -800, 800, 4, "px"),
+							float64(cfg.TaskbarOffsetX), -800, 800, 4, " px"),
 					},
 				},
 			},
@@ -275,15 +271,15 @@ func buildMoyuSettingsReaderBlocks(cfg Config, lang langCode) []pluginsdk.ViewBl
 			Kind:    pluginsdk.BlockGrid,
 			ID:      "reader-settings-grid",
 			Title:   tr(lang, "隐蔽阅读", "隱蔽閱讀", "Stealth Reader"),
-			Columns: 2,
+			Columns: 1,
 			Children: []pluginsdk.ViewBlock{
 				pluginsdk.SliderControl("readerCharsPerPage",
 					tr(lang, "单行/单页字符数", "單行/單頁字元數", "Chars per Page"),
 					"", float64(cfg.ReaderCharsPerPage), 16, 120, 2, ""),
 				pluginsdk.SliderControl("readerAutoScrollSec",
-					tr(lang, "自动翻页间隔（秒）", "自動翻頁間隔（秒）", "Auto-Scroll Interval (s)"),
+					tr(lang, "自动翻页间隔", "自動翻頁間隔", "Auto-Scroll Interval"),
 					tr(lang, "0 关闭自动翻页；推荐 5 ~ 15 秒", "0 關閉自動翻頁；推薦 5 ~ 15 秒", "0 disables auto-scroll"),
-					float64(cfg.ReaderAutoScrollSec), 0, 120, 1, "s"),
+					float64(cfg.ReaderAutoScrollSec), 0, 120, 1, tr(lang, " 秒", " 秒", " s")),
 				pluginsdk.ControlBlock(pluginsdk.ViewControl{
 					ID:          "readerTextColor",
 					Kind:        pluginsdk.ControlColor,
@@ -299,50 +295,47 @@ func buildMoyuSettingsReaderBlocks(cfg Config, lang langCode) []pluginsdk.ViewBl
 			Kind:    pluginsdk.BlockGrid,
 			ID:      "feeds-settings-grid",
 			Title:   tr(lang, "轻热榜与 RSS", "輕熱榜與 RSS", "Light Feeds & RSS"),
-			Columns: 2,
+			Columns: 1,
 			Children: []pluginsdk.ViewBlock{
 				pluginsdk.SwitchControl("enableNetworkFeeds",
 					tr(lang, "启用在线轻热榜与 RSS", "啟用線上輕熱榜與 RSS", "Enable Online Feeds & RSS"),
 					tr(lang, "关闭后保持 100% 离线", "關閉後保持 100% 離線", "Turn off for 100% offline usage"),
 					cfg.EnableNetworkFeeds),
-				pluginsdk.TextControl("customRssUrls",
-					tr(lang, "自定义 RSS / Atom 订阅地址", "自訂 RSS / Atom 訂閱位址", "Custom RSS / Atom URLs"),
-					tr(lang, "多个地址用逗号或换行分隔", "多個位址用逗號或換行分隔", "Separate multiple URLs with commas or newlines"),
-					cfg.CustomRssURLs, "https://example.com/feed.xml"),
+				pluginsdk.ControlBlock(pluginsdk.ViewControl{
+					ID:          "customRssUrls",
+					Kind:        pluginsdk.ControlText,
+					Title:       tr(lang, "自定义 RSS / Atom 订阅地址", "自訂 RSS / Atom 訂閱位址", "Custom RSS / Atom URLs"),
+					Description: tr(lang, "多个地址用逗号或换行分隔", "多個位址用逗號或換行分隔", "Separate multiple URLs with commas or newlines"),
+					Span:        2,
+					TextValue:   cfg.CustomRssURLs,
+					Placeholder: "https://example.com/feed.xml",
+				}),
 			},
 		},
 	}
 }
 
 func buildMoyuSettingsHealthBlocks(cfg Config, lang langCode) []pluginsdk.ViewBlock {
+	minUnit := tr(lang, " 分", " 分", " min")
 	return []pluginsdk.ViewBlock{
 		{
 			Kind:    pluginsdk.BlockGrid,
 			ID:      "health-grid",
 			Title:   tr(lang, "健康与下班提醒（0 表示关闭）", "健康與下班提醒（0 表示關閉）", "Reminders (0 to disable)"),
-			Columns: 3,
+			Columns: 1,
 			Children: []pluginsdk.ViewBlock{
-				pluginsdk.ControlBlock(pluginsdk.ViewControl{
-					ID: "waterReminderMin", Kind: pluginsdk.ControlNumber,
-					Title:       tr(lang, "喝水提醒（分钟）", "喝水提醒（分鐘）", "Water Reminder (min)"),
-					Description: tr(lang, "推荐 45 或 60 分钟", "推薦 45 或 60 分鐘", "Recommended: 45 or 60"),
-					NumberValue: float64(cfg.WaterReminderMin),
-					Min:         pluginsdk.Float64(0), Max: pluginsdk.Float64(240), Step: pluginsdk.Float64(5),
-				}),
-				pluginsdk.ControlBlock(pluginsdk.ViewControl{
-					ID: "standReminderMin", Kind: pluginsdk.ControlNumber,
-					Title:       tr(lang, "护眼/站立提醒（分钟）", "護眼/站立提醒（分鐘）", "Eye / Stand Break (min)"),
-					Description: tr(lang, "推荐 60 或 90 分钟", "推薦 60 或 90 分鐘", "Recommended: 60 or 90"),
-					NumberValue: float64(cfg.StandReminderMin),
-					Min:         pluginsdk.Float64(0), Max: pluginsdk.Float64(240), Step: pluginsdk.Float64(5),
-				}),
-				pluginsdk.ControlBlock(pluginsdk.ViewControl{
-					ID: "offWorkAlertMin", Kind: pluginsdk.ControlNumber,
-					Title:       tr(lang, "下班前提醒（分钟）", "下班前提醒（分鐘）", "Off-Work Alert (min)"),
-					Description: tr(lang, "距离下班前几分钟通知", "距離下班前幾分鐘通知", "Minutes before quitting time"),
-					NumberValue: float64(cfg.OffWorkAlertMin),
-					Min:         pluginsdk.Float64(0), Max: pluginsdk.Float64(60), Step: pluginsdk.Float64(1),
-				}),
+				pluginsdk.SliderControl("waterReminderMin",
+					tr(lang, "喝水提醒间隔", "喝水提醒間隔", "Water Reminder"),
+					tr(lang, "推荐 45 或 60 分钟，0 表示关闭", "推薦 45 或 60 分鐘，0 表示關閉", "Recommended: 45 or 60 min"),
+					float64(cfg.WaterReminderMin), 0, 240, 5, minUnit),
+				pluginsdk.SliderControl("standReminderMin",
+					tr(lang, "护眼/站立提醒间隔", "護眼/站立提醒間隔", "Eye / Stand Break"),
+					tr(lang, "推荐 60 或 90 分钟，0 表示关闭", "推薦 60 或 90 分鐘，0 表示關閉", "Recommended: 60 or 90 min"),
+					float64(cfg.StandReminderMin), 0, 240, 5, minUnit),
+				pluginsdk.SliderControl("offWorkAlertMin",
+					tr(lang, "下班前提醒", "下班前提醒", "Off-Work Alert"),
+					tr(lang, "距离下班前几分钟通知，0 表示关闭", "距離下班前幾分鐘通知，0 表示關閉", "Minutes before quitting time"),
+					float64(cfg.OffWorkAlertMin), 0, 60, 1, minUnit),
 			},
 		},
 		{
@@ -381,12 +374,6 @@ func (v *viewManager) handleSettingsEvent(ctx context.Context, event pluginsdk.V
 			v.handler.applyConfigUpdates(def, def.ToSettingsMap(), 0)
 			v.handler.views.pushAll()
 			return v.renderSession(event.SessionID), nil
-		case "toggle-float":
-			v.handler.toggleBoolSetting("showFloat")
-			return v.renderSession(event.SessionID), nil
-		case "open-hub":
-			v.handler.openHostViewAsync(viewIDHub, nil, true)
-			return pluginsdk.ViewEventResult{}, nil
 		}
 		return v.renderSession(event.SessionID), nil
 	}

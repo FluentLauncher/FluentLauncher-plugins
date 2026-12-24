@@ -12,14 +12,15 @@ import (
 )
 
 type viewSession struct {
-	sessionID    string
-	viewID       string
-	activeTab    string
-	readerSearch string
-	selectedFeed string
-	feedLoading  bool
-	feedError    string
-	wordleDraft  string
+	sessionID      string
+	viewID         string
+	activeTab      string
+	readerSearch   string
+	selectedFeed   string
+	feedLoading    bool
+	feedError      string
+	wordleDraft    string
+	wordleFeedback string
 }
 
 type viewManager struct {
@@ -398,7 +399,11 @@ func (v *viewManager) handleHubAction(ctx context.Context, event pluginsdk.ViewE
 		v.handler.toggleBoolSetting("showFloat")
 		return v.renderSession(event.SessionID), nil
 	case "open-settings":
-		v.handler.openHostViewAsync(viewIDSettings, nil, true)
+		if host := v.handler.getHost(); host != nil && host.Supports("view.open", 1) {
+			if err := pluginsdk.OpenHostView(ctx, host, viewIDSettings, nil, true); err != nil {
+				v.handler.notifyHost("error", tr(lang, "无法打开设置", "無法開啟設定", "Cannot open settings"), err.Error(), "moyu-settings")
+			}
+		}
 		return pluginsdk.ViewEventResult{}, nil
 
 	// Dashboard actions
@@ -442,8 +447,8 @@ func (v *viewManager) handleHubAction(ctx context.Context, event pluginsdk.ViewE
 		}
 		return v.renderSession(event.SessionID), nil
 	case "reader-import":
-		v.importBookAsync(event.SessionID)
-		return pluginsdk.ViewEventResult{}, nil
+		v.importBookSync(ctx)
+		return v.renderSession(event.SessionID), nil
 
 	// Feed actions
 	case "feed-refresh":
@@ -461,11 +466,9 @@ func (v *viewManager) handleHubAction(ctx context.Context, event pluginsdk.ViewE
 		items, _ := v.handler.feeds.Cached(src)
 		if item := findFeedItem(items, selectedFeed); item != nil && item.URL != "" {
 			if host := v.handler.getHost(); host != nil && host.Supports("shell.open", 1) {
-				go func(targetURL string) {
-					c, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-					defer cancel()
-					_ = pluginsdk.OpenShell(c, host, targetURL)
-				}(item.URL)
+				if err := pluginsdk.OpenShell(ctx, host, item.URL); err != nil {
+					v.handler.notifyHost("error", tr(lang, "打开链接失败", "開啟連結失敗", "Failed to open link"), err.Error(), "moyu-feed-open")
+				}
 			}
 		}
 		return pluginsdk.ViewEventResult{}, nil
@@ -516,10 +519,11 @@ func (v *viewManager) handleHubAction(ctx context.Context, event pluginsdk.ViewE
 			guess = wordleDraft
 		}
 		if guess != "" {
-			v.handler.games.GuessWordle(guess)
+			fb := v.handler.games.GuessWordle(guess)
 			v.mu.Lock()
 			if s, ok := v.sessions[event.SessionID]; ok {
 				s.wordleDraft = ""
+				s.wordleFeedback = fb
 			}
 			v.mu.Unlock()
 		}
@@ -529,6 +533,7 @@ func (v *viewManager) handleHubAction(ctx context.Context, event pluginsdk.ViewE
 		v.mu.Lock()
 		if s, ok := v.sessions[event.SessionID]; ok {
 			s.wordleDraft = ""
+			s.wordleFeedback = ""
 		}
 		v.mu.Unlock()
 		return v.renderSession(event.SessionID), nil
@@ -537,37 +542,39 @@ func (v *viewManager) handleHubAction(ctx context.Context, event pluginsdk.ViewE
 	return v.renderSession(event.SessionID), nil
 }
 
-func (v *viewManager) importBookAsync(sessionID string) {
+// importBookSync calls dialogs.open synchronously inside the active viewEvent
+// interaction context so the host permits the native file picker.
+func (v *viewManager) importBookSync(ctx context.Context) {
 	host := v.handler.getHost()
 	lang := v.handler.getLang()
 	if host == nil || !host.Supports("dialogs.open", 1) {
 		v.handler.notifyHost("error", tr(lang, "宿主不支持文件对话框", "宿主不支援檔案對話方塊", "Host does not support file dialogs"), "", "moyu-import")
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		paths, err := pluginsdk.OpenFileDialog(ctx, host, pluginsdk.OpenDialogOptions{
-			Title: tr(lang, "导入本地电子书（TXT / MD / EPUB）", "匯入本機電子書（TXT / MD / EPUB）", "Import Local Book (TXT / MD / EPUB)"),
-			Filters: []pluginsdk.FileFilter{
-				{Name: tr(lang, "电子书与文本", "電子書與文字", "Books & Text"), Extensions: []string{"txt", "md", "epub"}},
-			},
-		})
-		if err != nil || len(paths) == 0 {
-			return
+	paths, err := pluginsdk.OpenFileDialog(ctx, host, pluginsdk.OpenDialogOptions{
+		Title: tr(lang, "导入本地电子书（TXT / MD / EPUB）", "匯入本機電子書（TXT / MD / EPUB）", "Import Local Book (TXT / MD / EPUB)"),
+		Filters: []pluginsdk.FileFilter{
+			{Name: tr(lang, "电子书与文本", "電子書與文字", "Books & Text"), Extensions: []string{"txt", "md", "markdown", "epub"}},
+		},
+	})
+	if err != nil {
+		if !strings.Contains(strings.ToLower(err.Error()), "cancel") {
+			v.handler.notifyHost("error", tr(lang, "打开文件选择器失败", "開啟檔案選擇器失敗", "File picker failed"), err.Error(), "moyu-import")
 		}
-		meta, importErr := v.handler.reader.ImportFile(paths[0])
-		if importErr != nil {
-			v.handler.notifyHost("error", tr(lang, "导入失败", "匯入失敗", "Import failed"), importErr.Error(), "moyu-import")
-			return
-		}
-		_ = v.handler.reader.SelectBook(meta.ID)
-		cfg := v.handler.getConfig()
-		v.handler.refreshDesktopContent(time.Now(), v.handler.dashboard.Snapshot(time.Now(), cfg, lang))
-		v.handler.notifyHost("success", tr(lang, "已导入书籍", "已匯入書籍", "Book imported"), meta.Title, "moyu-import")
-		v.pushReaderIfOpen()
-		_ = sessionID
-	}()
+		return
+	}
+	if len(paths) == 0 {
+		return
+	}
+	meta, importErr := v.handler.reader.ImportFile(paths[0])
+	if importErr != nil {
+		v.handler.notifyHost("error", tr(lang, "导入失败", "匯入失敗", "Import failed"), importErr.Error(), "moyu-import")
+		return
+	}
+	_ = v.handler.reader.SelectBook(meta.ID)
+	cfg := v.handler.getConfig()
+	v.handler.refreshDesktopContent(time.Now(), v.handler.dashboard.Snapshot(time.Now(), cfg, lang))
+	v.handler.notifyHost("success", tr(lang, "已导入书籍", "已匯入書籍", "Book imported"), meta.Title, "moyu-import")
 }
 
 func (v *viewManager) jumpChapterByDropdown(selected string) {
@@ -599,7 +606,7 @@ func (v *viewManager) buildModel(sess *viewSession, cfg Config, snap DashboardSn
 
 	vm := pluginsdk.ViewModel{
 		ViewID:     viewIDHub,
-		Title:      tr(lang, "摸鱼助手", "摸魚助手", "Moyu Assistant"),
+		Title:      tr(lang, "主面板", "主面板", "Hub"),
 		Subtitle:   fmt.Sprintf("%s · %s", snap.PhaseLabel, floatStyleLabel(cfg.FloatStyle, lang)),
 		Layout:     pluginsdk.ViewLayoutCard,
 		Detachable: true,
@@ -687,10 +694,6 @@ func (v *viewManager) populateDashboardView(vm *pluginsdk.ViewModel, cfg Config,
 	if snap.SlackingActive {
 		toggleSlackTitle = tr(lang, "暂停带薪摸鱼", "暫停帶薪摸魚", "Pause Paid Break")
 	}
-	floatBtnTitle := tr(lang, "开启桌面隐蔽浮窗", "開啟桌面隱蔽浮窗", "Show Floating Bar")
-	if cfg.ShowFloat {
-		floatBtnTitle = tr(lang, "隐藏桌面隐蔽浮窗", "隱藏桌面隱蔽浮窗", "Hide Floating Bar")
-	}
 
 	vm.Blocks = []pluginsdk.ViewBlock{
 		{
@@ -703,12 +706,17 @@ func (v *viewManager) populateDashboardView(vm *pluginsdk.ViewModel, cfg Config,
 		{
 			Kind:    pluginsdk.BlockGrid,
 			ID:      "dashboard-stats",
-			Columns: 3,
+			Columns: 2,
 			Children: []pluginsdk.ViewBlock{
 				{Kind: pluginsdk.BlockSection, Title: tr(lang, "薪资进度", "薪資進度", "Earnings"), Text: salaryText, Selectable: true},
 				{Kind: pluginsdk.BlockSection, Title: tr(lang, "假期与发薪", "假期與發薪", "Countdowns"), Text: countdownText, Selectable: true},
-				{Kind: pluginsdk.BlockSection, Title: tr(lang, "带薪摸鱼计时", "帶薪摸魚計時", "Paid Break Timer"), Text: slackingText, Selectable: true},
 			},
+		},
+		{
+			Kind:       pluginsdk.BlockSection,
+			Title:      tr(lang, "带薪摸鱼计时", "帶薪摸魚計時", "Paid Break Timer"),
+			Text:       slackingText,
+			Selectable: true,
 		},
 		{
 			Kind: pluginsdk.BlockButtons,
@@ -716,7 +724,6 @@ func (v *viewManager) populateDashboardView(vm *pluginsdk.ViewModel, cfg Config,
 				{ID: "toggle-slacking", Title: toggleSlackTitle},
 				{ID: "reset-slacking", Title: tr(lang, "重置摸鱼计时", "重設摸魚計時", "Reset Timer")},
 				{ID: "copy-calendar", Title: tr(lang, "复制摸鱼日历", "複製摸魚日曆", "Copy Calendar"), Icon: pluginsdk.IconCopy},
-				{ID: "toggle-float", Title: floatBtnTitle},
 			},
 		},
 		{
@@ -758,14 +765,7 @@ func (v *viewManager) populateReaderView(vm *pluginsdk.ViewModel, sess *viewSess
 	chapters := v.handler.reader.Chapters()
 	page := v.handler.reader.CurrentPage(cfg.ReaderCharsPerPage, cfg.FloatLines, cfg.FloatStyle, lang)
 	if len(chapters) > 0 {
-		opts := make([]string, len(chapters))
-		curVal := formatChapterOption(0, chapters[0])
-		for i, ch := range chapters {
-			opts[i] = formatChapterOption(i, ch)
-			if ch.Index == page.ChapterIndex {
-				curVal = opts[i]
-			}
-		}
+		opts, curVal := buildChapterDropdownOptions(chapters, page.ChapterIndex)
 		vm.Dropdowns = []pluginsdk.ViewDropdown{
 			{
 				ID:      "reader-chapter",
@@ -944,26 +944,21 @@ func (v *viewManager) populateGamesView(vm *pluginsdk.ViewModel, sess *viewSessi
 		active = GameID2048
 	}
 
-	vm.Dropdowns = []pluginsdk.ViewDropdown{
-		{
-			ID:    "game-select",
-			Label: tr(lang, "小游戏", "小遊戲", "Mini-Game"),
-			Value: gameLabel(active, lang),
-			Options: []string{
-				gameLabel(GameID2048, lang),
-				gameLabel(GameIDXiuxian, lang),
-				gameLabel(GameIDWordle, lang),
-			},
-		},
+	markGame := func(id string) string {
+		lbl := gameLabel(id, lang)
+		if id == active {
+			return "✓ " + lbl
+		}
+		return lbl
 	}
 
 	blocks := []pluginsdk.ViewBlock{
 		{
 			Kind: pluginsdk.BlockButtons,
 			Buttons: []pluginsdk.ViewButton{
-				{ID: "game-select-2048", Title: gameLabel(GameID2048, lang)},
-				{ID: "game-select-xiuxian", Title: gameLabel(GameIDXiuxian, lang)},
-				{ID: "game-select-wordle", Title: gameLabel(GameIDWordle, lang)},
+				{ID: "game-select-2048", Title: markGame(GameID2048)},
+				{ID: "game-select-xiuxian", Title: markGame(GameIDXiuxian)},
+				{ID: "game-select-wordle", Title: markGame(GameIDWordle)},
 			},
 		},
 	}
@@ -1033,6 +1028,12 @@ func (v *viewManager) populateGamesView(vm *pluginsdk.ViewModel, sess *viewSessi
 				Tone:  "info",
 				Title: status,
 			})
+		} else if fb := strings.TrimSpace(sess.wordleFeedback); fb != "" {
+			blocks = append(blocks, pluginsdk.ViewBlock{
+				Kind:  pluginsdk.BlockCallout,
+				Tone:  "info",
+				Title: fb,
+			})
 		}
 	default:
 		board, status, score, best := v.handler.games.Render2048(lang)
@@ -1079,6 +1080,49 @@ func formatChapterOption(i int, ch ChapterInfo) string {
 		return fmt.Sprintf("%d", i+1)
 	}
 	return fmt.Sprintf("%d. %s", i+1, title)
+}
+
+// buildChapterDropdownOptions caps chapter dropdown choices for very long books
+// around the active chapter while keeping the first and last chapters reachable.
+func buildChapterDropdownOptions(chapters []ChapterInfo, activeChapterIndex int) ([]string, string) {
+	const maxOptions = 60
+	if len(chapters) <= maxOptions {
+		opts := make([]string, len(chapters))
+		curVal := formatChapterOption(0, chapters[0])
+		for i, ch := range chapters {
+			opts[i] = formatChapterOption(i, ch)
+			if ch.Index == activeChapterIndex {
+				curVal = opts[i]
+			}
+		}
+		return opts, curVal
+	}
+
+	curPos := 0
+	for i, ch := range chapters {
+		if ch.Index == activeChapterIndex {
+			curPos = i
+			break
+		}
+	}
+	half := (maxOptions - 2) / 2
+	start := curPos - half
+	if start < 1 {
+		start = 1
+	}
+	end := start + (maxOptions - 2)
+	if end > len(chapters)-1 {
+		end = len(chapters) - 1
+		start = max(1, end-(maxOptions-2))
+	}
+
+	opts := make([]string, 0, maxOptions)
+	opts = append(opts, formatChapterOption(0, chapters[0]))
+	for i := start; i < end; i++ {
+		opts = append(opts, formatChapterOption(i, chapters[i]))
+	}
+	opts = append(opts, formatChapterOption(len(chapters)-1, chapters[len(chapters)-1]))
+	return opts, formatChapterOption(curPos, chapters[curPos])
 }
 
 func findFeedItem(items []FeedItem, id string) *FeedItem {

@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -16,11 +18,12 @@ type fakeCall struct {
 }
 
 type fakeHost struct {
-	mu       sync.Mutex
-	cfg      pluginsdk.HostConfiguration
-	settings map[string]any
-	calls    []fakeCall
-	callCh   chan fakeCall
+	mu          sync.Mutex
+	cfg         pluginsdk.HostConfiguration
+	settings    map[string]any
+	dialogPaths []string
+	calls       []fakeCall
+	callCh      chan fakeCall
 }
 
 func newFakeHost(dataDir string) *fakeHost {
@@ -94,6 +97,16 @@ func (f *fakeHost) Call(_ context.Context, method string, params any, result any
 		out := struct {
 			Values map[string]json.RawMessage `json:"values"`
 		}{Values: snapshotSettings}
+		b, _ := json.Marshal(out)
+		return json.Unmarshal(b, result)
+	}
+	if method == "dialogs.open" && result != nil {
+		f.mu.Lock()
+		paths := append([]string(nil), f.dialogPaths...)
+		f.mu.Unlock()
+		out := struct {
+			Paths []string `json:"paths"`
+		}{Paths: paths}
 		b, _ := json.Marshal(out)
 		return json.Unmarshal(b, result)
 	}
@@ -342,12 +355,18 @@ func TestSettingsViewCoversAllManifestFieldsAndPersists(t *testing.T) {
 	h.SetHost(host)
 	ctx := context.Background()
 
-	// Collect all control IDs across all 4 settings tabs
+	// Collect all control IDs across all 4 settings tabs and guard against narrow-window overflow.
 	seen := map[string]bool{}
 	var collect func(blocks []pluginsdk.ViewBlock)
 	collect = func(blocks []pluginsdk.ViewBlock) {
 		for _, b := range blocks {
+			if b.Kind == pluginsdk.BlockGrid && b.Columns > 1 {
+				t.Errorf("settings grid %q uses %d columns; keep <=1 to prevent detached window clipping", b.ID, b.Columns)
+			}
 			if b.Control != nil && b.Control.ID != "" {
+				if b.Control.Kind == pluginsdk.ControlNumber {
+					t.Errorf("settings control %q uses narrow ControlNumber; prefer TextControl or SliderControl", b.Control.ID)
+				}
 				seen[b.Control.ID] = true
 			}
 			collect(b.Children)
@@ -361,6 +380,9 @@ func TestSettingsViewCoversAllManifestFieldsAndPersists(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatalf("OpenView settings/%s failed: %v", tab, err)
+		}
+		if len(vm.HeaderActions) != 0 {
+			t.Errorf("settings/%s should not expose redundant HeaderActions, got %+v", tab, vm.HeaderActions)
 		}
 		collect(vm.Blocks)
 	}
@@ -402,5 +424,65 @@ func TestSettingsViewCoversAllManifestFieldsAndPersists(t *testing.T) {
 	}
 	if h.getConfig().MonthlySalary != DefaultConfig().MonthlySalary {
 		t.Fatalf("expected monthlySalary reset to default, got %v", h.getConfig().MonthlySalary)
+	}
+}
+
+func TestReaderImportRunsSynchronouslyInViewEvent(t *testing.T) {
+	h := newMoyuHandler()
+	defer h.Close()
+	tmp := t.TempDir()
+	bookPath := filepath.Join(tmp, "demo-novel.txt")
+	if err := os.WriteFile(bookPath, []byte("第一章 启程\n这是一段用于验证同步导入测试的小说正文内容。"), 0o644); err != nil {
+		t.Fatalf("write sample txt: %v", err)
+	}
+
+	host := newFakeHost(tmp)
+	host.dialogPaths = []string{bookPath}
+	h.SetHost(host)
+
+	ctx := context.Background()
+	if _, err := h.OpenView(ctx, pluginsdk.ViewOpenRequest{
+		SessionID: "hub-import",
+		ViewID:    viewIDHub,
+		Params:    map[string]string{"tab": hubTabReader},
+	}); err != nil {
+		t.Fatalf("OpenView reader failed: %v", err)
+	}
+
+	res, err := h.HandleViewEvent(ctx, pluginsdk.ViewEvent{
+		SessionID: "hub-import",
+		ViewID:    viewIDHub,
+		Type:      pluginsdk.ViewEventAction,
+		TargetID:  "reader-import",
+	})
+	if err != nil {
+		t.Fatalf("reader-import failed: %v", err)
+	}
+	if res.View == nil {
+		t.Fatalf("expected updated reader view synchronously after import")
+	}
+
+	// dialogs.open must have been invoked synchronously before HandleViewEvent returned.
+	host.mu.Lock()
+	calledDialog := false
+	for _, c := range host.calls {
+		if c.method == "dialogs.open" {
+			calledDialog = true
+			break
+		}
+	}
+	host.mu.Unlock()
+	if !calledDialog {
+		t.Fatalf("expected dialogs.open to be invoked synchronously during viewEvent")
+	}
+	foundBook := false
+	for _, it := range res.View.Items {
+		if it.Title == "demo-novel" {
+			foundBook = true
+			break
+		}
+	}
+	if !foundBook {
+		t.Fatalf("expected imported book 'demo-novel' in reader items, got %+v", res.View.Items)
 	}
 }

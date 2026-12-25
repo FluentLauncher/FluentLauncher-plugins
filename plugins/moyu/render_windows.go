@@ -194,24 +194,9 @@ func measureFloatSize(cfg Config, scale float64) floatSize {
 	if scale <= 0 {
 		scale = 1.0
 	}
-	wDip := cfg.FloatWidth
-	lineHDip := int(math.Round(float64(cfg.FloatFontSize) * 1.62))
-	if lineHDip < 20 {
-		lineHDip = 20
-	}
-	padYDip := 8
-	switch cfg.FloatStyle {
-	case floatStyleTransparent:
-		padYDip = 4
-	case floatStyleCodeLog:
-		padYDip = 6
-	default: // floatStyleCard
-		padYDip = 10
-	}
-	hDip := padYDip*2 + cfg.FloatLines*lineHDip
 	return floatSize{
-		w: max(120, dip(wDip, scale)),
-		h: max(24, dip(hDip, scale)),
+		w: max(120, dip(cfg.FloatWidth, scale)),
+		h: max(24, dip(cfg.FloatHeight, scale)),
 	}
 }
 
@@ -343,13 +328,11 @@ func renderFloatSurface(surf *layeredSurface, cfg Config, t pluginsdk.Theme, lan
 	cv := surf.canvas()
 	cv.clear()
 
-	lines := visibleLines(content, cfg.FloatLines, lang)
+	lines := visibleLines(content, cfg.EffectiveFloatLines(), lang)
 	textRGB := resolveFloatTextColor(cfg, t)
 	fontPx := dip(cfg.FloatFontSize, scale)
-	lineH := float32(dip(int(math.Round(float64(cfg.FloatFontSize)*1.62)), scale))
-	if lineH < float32(dip(20, scale)) {
-		lineH = float32(dip(20, scale))
-	}
+	lineH := float32(dip(cfg.floatLineHeightDip(), scale))
+	padY := float32(dip(cfg.floatPadYDip(), scale))
 
 	subtitle := strings.TrimSpace(content.Subtitle)
 
@@ -367,7 +350,7 @@ func renderFloatSurface(surf *layeredSurface, cfg Config, t pluginsdk.Theme, lan
 
 		padX := float32(dip(8, scale))
 		totalTextH := lineH * float32(len(lines))
-		startY := (float32(surf.h) - totalTextH) * 0.5
+		startY := max(padY, (float32(surf.h)-totalTextH)*0.5)
 		textW := float32(surf.w) - padX*2
 		shadowRGB := uint32(0x000000)
 		shadowAlpha := uint8(140)
@@ -403,10 +386,9 @@ func renderFloatSurface(surf *layeredSurface, cfg Config, t pluginsdk.Theme, lan
 
 		dotR := max(2.2, 2.8*scale)
 		dotX := float64(dip(12, scale))
-		dotY := float64(surf.h) * 0.5
-		if len(lines) > 1 {
-			dotY = float64(dip(6, scale)) + float64(lineH)*0.5
-		}
+		totalCodeH := lineH * float32(len(lines))
+		codeStartY := max(padY, (float32(surf.h)-totalCodeH)*0.5)
+		dotY := float64(codeStartY) + float64(lineH)*0.5
 		cv.fillCircle(dotX, dotY, dotR, dotRGB, 235)
 
 		tp := surf.beginText()
@@ -423,7 +405,7 @@ func renderFloatSurface(surf *layeredSurface, cfg Config, t pluginsdk.Theme, lan
 		}
 		textW := float32(surf.w) - leftX - rightPad - subW
 		totalTextH := lineH * float32(len(lines))
-		startY := (float32(surf.h) - totalTextH) * 0.5
+		startY := max(padY, (float32(surf.h)-totalTextH)*0.5)
 		for i, ln := range lines {
 			y := startY + float32(i)*lineH
 			w := textW
@@ -457,7 +439,7 @@ func renderFloatSurface(surf *layeredSurface, cfg Config, t pluginsdk.Theme, lan
 			subW = float32(dip(60, scale))
 		}
 		totalTextH := lineH * float32(len(lines))
-		startY := (float32(surf.h) - totalTextH) * 0.5
+		startY := max(padY, (float32(surf.h)-totalTextH)*0.5)
 		for i, ln := range lines {
 			y := startY + float32(i)*lineH
 			w := float32(surf.w) - padX*2

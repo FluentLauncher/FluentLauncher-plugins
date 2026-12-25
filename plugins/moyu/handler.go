@@ -93,7 +93,7 @@ func newMoyuHandler() *moyuHandler {
 			h.openViewFromDesktop(hwnd, viewID)
 		},
 		OnOpenReaderTOC: func(hwnd uintptr) {
-			h.openViewFromDesktopWithParams(hwnd, viewIDHub, map[string]string{"tab": hubTabReader, "toc": "1"})
+			h.openViewFromDesktop(hwnd, viewIDReaderTOC)
 		},
 		OnAutoHideChange: func(hidden bool, reason string) {
 			if hidden {
@@ -167,7 +167,7 @@ func (h *moyuHandler) tick(now time.Time) {
 	h.mu.Unlock()
 
 	if shouldScroll {
-		h.reader.NextPage(cfg.ReaderCharsPerPage, cfg.FloatLines)
+		h.reader.NextPage(cfg.ReaderCharsPerPage, cfg.EffectiveFloatLines())
 		h.views.pushReaderIfOpen()
 	}
 
@@ -619,10 +619,6 @@ func (h *moyuHandler) notifyHost(kind, title, msg, replaceID string) {
 }
 
 func (h *moyuHandler) openViewFromDesktop(hwnd uintptr, viewID string) {
-	h.openViewFromDesktopWithParams(hwnd, viewID, nil)
-}
-
-func (h *moyuHandler) openViewFromDesktopWithParams(hwnd uintptr, viewID string, params map[string]string) {
 	host := h.getHost()
 	if host == nil || !host.Supports("view.open", 1) {
 		return
@@ -630,18 +626,7 @@ func (h *moyuHandler) openViewFromDesktopWithParams(hwnd uintptr, viewID string,
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		var err error
-		if len(params) == 0 {
-			err = pluginsdk.OpenDesktopView(ctx, host, viewID, hwnd)
-		} else {
-			err = host.Call(ctx, "view.open", map[string]any{
-				"viewId":       viewID,
-				"params":       params,
-				"detached":     true,
-				"sourceWindow": hwnd,
-			}, nil)
-		}
-		if err != nil {
+		if err := pluginsdk.OpenDesktopView(ctx, host, viewID, hwnd); err != nil {
 			log.Printf("open moyu view %s from desktop: %v", viewID, err)
 		}
 	}()
@@ -666,9 +651,9 @@ func (h *moyuHandler) flipReaderPage(delta int) ReaderPage {
 	lang := h.getLang()
 	var page ReaderPage
 	if delta >= 0 {
-		page = h.reader.NextPage(cfg.ReaderCharsPerPage, cfg.FloatLines)
+		page = h.reader.NextPage(cfg.ReaderCharsPerPage, cfg.EffectiveFloatLines())
 	} else {
-		page = h.reader.PrevPage(cfg.ReaderCharsPerPage, cfg.FloatLines)
+		page = h.reader.PrevPage(cfg.ReaderCharsPerPage, cfg.EffectiveFloatLines())
 	}
 	h.mu.Lock()
 	h.lastAutoScroll = time.Now()
@@ -745,7 +730,7 @@ func (h *moyuHandler) buildDesktopContent(_ time.Time, cfg Config, lang langCode
 			Disguised:   cfg.FloatStyle == floatStyleCodeLog,
 		}
 	default:
-		page := h.reader.CurrentPage(cfg.ReaderCharsPerPage, cfg.FloatLines, cfg.FloatStyle, lang)
+		page := h.reader.CurrentPage(cfg.ReaderCharsPerPage, cfg.EffectiveFloatLines(), cfg.FloatStyle, lang)
 		lines, taskbar := h.reader.FormatForBar(page, cfg.FloatStyle)
 		if len(lines) == 0 && page.BarPlain != "" {
 			lines = []string{page.BarPlain}
@@ -832,7 +817,7 @@ func (h *moyuHandler) Query(ctx context.Context, q pluginsdk.Query) ([]pluginsdk
 	lang := h.getLang()
 	snap := h.dashboard.Snapshot(now, cfg, lang)
 	calendar := h.dashboard.FormatCopyableCalendar(snap, cfg, lang)
-	page := h.reader.CurrentPage(cfg.ReaderCharsPerPage, cfg.FloatLines, cfg.FloatStyle, lang)
+	page := h.reader.CurrentPage(cfg.ReaderCharsPerPage, cfg.EffectiveFloatLines(), cfg.FloatStyle, lang)
 	bossHidden := h.isBossHidden()
 
 	type queryEntry struct {

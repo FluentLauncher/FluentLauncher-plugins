@@ -257,14 +257,14 @@
       "default": 480
     },
     {
-      "id": "floatLines",
+      "id": "floatHeight",
       "group": "浮窗与隐蔽",
-      "title": "浮窗显示行数",
-      "description": "1 ~ 4 行，单行最隐蔽",
+      "title": "浮窗高度（DIP）",
+      "description": "28 ~ 600，按高度与字号自动计算显示行数，默认 40",
       "type": "number",
-      "min": 1,
-      "max": 4,
-      "default": 1
+      "min": 28,
+      "max": 600,
+      "default": 40
     },
     {
       "id": "floatFontSize",

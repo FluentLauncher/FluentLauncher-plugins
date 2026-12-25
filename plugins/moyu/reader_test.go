@@ -344,10 +344,15 @@ func TestPagingBoundariesAndRuneSafety(t *testing.T) {
 		t.Fatalf("expected DetailText to include surrounding context, got %d runes", utf8.RuneCountInString(pEnd.DetailText))
 	}
 
-	// Clamping extreme charsPerPage / lines.
-	pClamped := eng.CurrentPage(1, 99, floatStyleTransparent, langZhHans)
-	if len(pClamped.Lines) > 4 {
-		t.Fatalf("lines should be clamped to max 4, got %d", len(pClamped.Lines))
+	// Large line counts (driven by taller floatHeight) are supported beyond 4 lines and safely bounded.
+	eng.JumpOffset(0)
+	pTall := eng.CurrentPage(20, 12, floatStyleTransparent, langZhHans)
+	if len(pTall.Lines) <= 4 {
+		t.Fatalf("expected >4 lines for tall float, got %d", len(pTall.Lines))
+	}
+	pClamped := eng.CurrentPage(1, 999, floatStyleTransparent, langZhHans)
+	if len(pClamped.Lines) > 64 {
+		t.Fatalf("lines should be clamped to safety max 64, got %d", len(pClamped.Lines))
 	}
 }
 

@@ -81,32 +81,30 @@ func TestFadeAlphaComputation(t *testing.T) {
 func TestFloatSizeAndStyleMeasurement(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.FloatWidth = 500
-	cfg.FloatLines = 1
+	cfg.FloatHeight = 40
 	cfg.FloatFontSize = 13
 
-	cfg.FloatStyle = floatStyleTransparent
-	szTrans := measureFloatSize(cfg, 1.0)
-	cfg.FloatStyle = floatStyleCodeLog
-	szCode := measureFloatSize(cfg, 1.0)
-	cfg.FloatStyle = floatStyleCard
-	szCard := measureFloatSize(cfg, 1.0)
-
-	if szTrans.w != 500 || szCode.w != 500 || szCard.w != 500 {
-		t.Fatalf("unexpected widths: trans=%d code=%d card=%d", szTrans.w, szCode.w, szCard.w)
+	sz1 := measureFloatSize(cfg, 1.0)
+	if sz1.w != 500 || sz1.h != 40 {
+		t.Fatalf("unexpected base float size: %+v", sz1)
 	}
-	if !(szTrans.h < szCode.h && szCode.h < szCard.h) {
-		t.Fatalf("expected trans < code < card heights, got %d, %d, %d", szTrans.h, szCode.h, szCard.h)
+	if lines := cfg.EffectiveFloatLines(); lines != 1 {
+		t.Fatalf("expected 1 effective line at height 40, got %d", lines)
 	}
 
-	cfg.FloatLines = 3
-	szCard3 := measureFloatSize(cfg, 1.0)
-	if szCard3.h <= szCard.h {
-		t.Fatalf("expected 3 lines height (%d) > 1 line height (%d)", szCard3.h, szCard.h)
+	cfg.FloatHeight = 240
+	szTall := measureFloatSize(cfg, 1.0)
+	if szTall.h != 240 {
+		t.Fatalf("expected height 240, got %d", szTall.h)
 	}
-	szCardScaled := measureFloatSize(cfg, 1.5)
-	if szCardScaled.w <= szCard3.w || szCardScaled.h <= szCard3.h {
+	if lines := cfg.EffectiveFloatLines(); lines <= 4 {
+		t.Fatalf("expected >4 effective lines at height 240, got %d", lines)
+	}
+
+	szScaled := measureFloatSize(cfg, 1.5)
+	if szScaled.w <= szTall.w || szScaled.h <= szTall.h {
 		t.Fatalf("expected DPI scaling to enlarge float size: 1.0=(%d,%d) 1.5=(%d,%d)",
-			szCard3.w, szCard3.h, szCardScaled.w, szCardScaled.h)
+			szTall.w, szTall.h, szScaled.w, szScaled.h)
 	}
 }
 

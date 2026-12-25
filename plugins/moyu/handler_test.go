@@ -668,6 +668,33 @@ func TestReaderTOCAndQuickJump(t *testing.T) {
 		t.Fatalf("expected TOC chapter buttons when opening with toc=1")
 	}
 
+	// Opening parameter-less desktop alias views directly enters reader / TOC
+	readerAliasVM, err := h.OpenView(ctx, pluginsdk.ViewOpenRequest{
+		SessionID: "hub-reader-alias",
+		ViewID:    viewIDReader,
+	})
+	if err != nil || readerAliasVM.ViewID != viewIDHub || readerAliasVM.ActiveTab != hubTabReader {
+		t.Fatalf("expected viewIDReader to open hub reader tab, got %+v err=%v", readerAliasVM, err)
+	}
+	tocAliasVM, err := h.OpenView(ctx, pluginsdk.ViewOpenRequest{
+		SessionID: "hub-toc-alias",
+		ViewID:    viewIDReaderTOC,
+	})
+	if err != nil || tocAliasVM.ViewID != viewIDHub || tocAliasVM.ActiveTab != hubTabReader {
+		t.Fatalf("expected viewIDReaderTOC to open hub reader TOC, got %+v err=%v", tocAliasVM, err)
+	}
+	foundAliasTOC := false
+	for _, b := range tocAliasVM.Blocks {
+		for _, btn := range b.Buttons {
+			if btn.ID == "jump-chapter:0" {
+				foundAliasTOC = true
+			}
+		}
+	}
+	if !foundAliasTOC {
+		t.Fatalf("expected TOC chapter buttons when opening viewIDReaderTOC")
+	}
+
 	// Quick jump by chapter label "第2章"
 	if _, err := h.HandleViewEvent(ctx, pluginsdk.ViewEvent{
 		SessionID: "hub-toc",

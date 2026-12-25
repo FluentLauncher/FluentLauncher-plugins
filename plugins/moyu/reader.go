@@ -355,7 +355,7 @@ func (r *ReaderEngine) NextPage(charsPerPage, lines int) ReaderPage {
 	defer r.mu.Unlock()
 
 	charsPerPage = clampInt(charsPerPage, 16, 120)
-	lines = clampInt(lines, 1, 4)
+	lines = clampInt(lines, 1, 64)
 
 	idx := r.findBookIndexLocked(r.activeBookID)
 	if idx >= 0 && len(r.activeRunes) > 0 {
@@ -373,7 +373,7 @@ func (r *ReaderEngine) PrevPage(charsPerPage, lines int) ReaderPage {
 	defer r.mu.Unlock()
 
 	charsPerPage = clampInt(charsPerPage, 16, 120)
-	lines = clampInt(lines, 1, 4)
+	lines = clampInt(lines, 1, 64)
 
 	idx := r.findBookIndexLocked(r.activeBookID)
 	if idx >= 0 && len(r.activeRunes) > 0 && r.books[idx].CurrentOffset > 0 {
@@ -389,7 +389,7 @@ func (r *ReaderEngine) CurrentPage(charsPerPage, lines int, style string, lang l
 	defer r.mu.Unlock()
 
 	charsPerPage = clampInt(charsPerPage, 16, 120)
-	lines = clampInt(lines, 1, 4)
+	lines = clampInt(lines, 1, 64)
 	return r.buildPageLocked(charsPerPage, lines, style, lang)
 }
 

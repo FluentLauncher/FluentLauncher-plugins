@@ -9,8 +9,10 @@ import (
 
 // Shared view IDs and hub tab IDs across handler, views, settings_view, and desktop UI.
 const (
-	viewIDHub      = "moyu-hub"
-	viewIDSettings = "settings"
+	viewIDHub       = "moyu-hub"
+	viewIDReader    = "moyu-reader"
+	viewIDReaderTOC = "moyu-reader-toc"
+	viewIDSettings  = "settings"
 
 	hubTabDashboard = "dashboard"
 	hubTabReader    = "reader"

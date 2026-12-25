@@ -37,7 +37,7 @@ type Config struct {
 	FloatMode            string  `json:"floatMode"`
 	FloatStyle           string  `json:"floatStyle"`
 	FloatWidth           int     `json:"floatWidth"`
-	FloatLines           int     `json:"floatLines"`
+	FloatHeight          int     `json:"floatHeight"`
 	FloatFontSize        int     `json:"floatFontSize"`
 	Opacity              float64 `json:"opacity"`
 	FadeOnLeave          bool    `json:"fadeOnLeave"`
@@ -82,7 +82,7 @@ func DefaultConfig() Config {
 		FloatMode:            floatModeReader,
 		FloatStyle:           floatStyleCodeLog,
 		FloatWidth:           480,
-		FloatLines:           1,
+		FloatHeight:          40,
 		FloatFontSize:        13,
 		Opacity:              0.82,
 		FadeOnLeave:          true,
@@ -176,8 +176,19 @@ func ParseConfig(raw map[string]json.RawMessage) Config {
 	readStr("floatMode", &cfg.FloatMode)
 	readStr("floatStyle", &cfg.FloatStyle)
 	readInt("floatWidth", &cfg.FloatWidth)
-	readInt("floatLines", &cfg.FloatLines)
+	_, hasFloatHeight := raw["floatHeight"]
+	readInt("floatHeight", &cfg.FloatHeight)
 	readInt("floatFontSize", &cfg.FloatFontSize)
+	if !hasFloatHeight {
+		if _, hasLegacyLines := raw["floatLines"]; hasLegacyLines {
+			legacyLines := 1
+			readInt("floatLines", &legacyLines)
+			if legacyLines < 1 {
+				legacyLines = 1
+			}
+			cfg.FloatHeight = cfg.floatPadYDip()*2 + legacyLines*cfg.floatLineHeightDip()
+		}
+	}
 	readFloat("opacity", &cfg.Opacity)
 	readBool("fadeOnLeave", &cfg.FadeOnLeave)
 	readFloat("idleOpacity", &cfg.IdleOpacity)
@@ -240,7 +251,7 @@ func (c Config) Normalize() Config {
 		c.FloatStyle = def.FloatStyle
 	}
 	c.FloatWidth = clampInt(c.FloatWidth, 260, 960)
-	c.FloatLines = clampInt(c.FloatLines, 1, 4)
+	c.FloatHeight = clampInt(c.FloatHeight, 28, 600)
 	c.FloatFontSize = clampInt(c.FloatFontSize, 10, 22)
 	c.Opacity = clampFloat(c.Opacity, 0.15, 1.0)
 	c.IdleOpacity = clampFloat(c.IdleOpacity, 0.0, 0.6)
@@ -275,7 +286,7 @@ func (c Config) ToSettingsMap() map[string]any {
 		"floatMode":            c.FloatMode,
 		"floatStyle":           c.FloatStyle,
 		"floatWidth":           c.FloatWidth,
-		"floatLines":           c.FloatLines,
+		"floatHeight":          c.FloatHeight,
 		"floatFontSize":        c.FloatFontSize,
 		"opacity":              c.Opacity,
 		"fadeOnLeave":          c.FadeOnLeave,
@@ -299,6 +310,36 @@ func (c Config) ToSettingsMap() map[string]any {
 		"standReminderMin":     c.StandReminderMin,
 		"offWorkAlertMin":      c.OffWorkAlertMin,
 	}
+}
+
+func (c Config) floatLineHeightDip() int {
+	h := int(math.Round(float64(c.FloatFontSize) * 1.62))
+	if h < 20 {
+		h = 20
+	}
+	return h
+}
+
+func (c Config) floatPadYDip() int {
+	switch c.FloatStyle {
+	case floatStyleTransparent:
+		return 4
+	case floatStyleCodeLog:
+		return 6
+	default:
+		return 10
+	}
+}
+
+// EffectiveFloatLines computes how many text lines fit comfortably inside FloatHeight.
+func (c Config) EffectiveFloatLines() int {
+	c = c.Normalize()
+	usable := c.FloatHeight - c.floatPadYDip()*2
+	lines := usable / c.floatLineHeightDip()
+	if lines < 1 {
+		return 1
+	}
+	return lines
 }
 
 func isValidHHMM(s string) bool {

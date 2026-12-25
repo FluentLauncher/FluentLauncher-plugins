@@ -25,8 +25,6 @@ const (
 	moyuMsgRunTask     = wmApp + 21
 
 	moyuMenuBossHide         = 2001
-	moyuMenuNextPage         = 2002
-	moyuMenuPrevPage         = 2003
 	moyuMenuNextChapter      = 2015
 	moyuMenuPrevChapter      = 2016
 	moyuMenuOpenReaderTOC    = 2017
@@ -764,8 +762,6 @@ func (d *moyuDesktopUI) showContextMenu(hwnd uintptr) {
 	l := d.lang
 	appendItem(moyuMenuBossHide, tr(l, "老板键隐身", "老闆鍵隱身", "Boss Key Hide"), false)
 	appendSep()
-	appendItem(moyuMenuNextPage, tr(l, "下一行", "下一行", "Next Line"), false)
-	appendItem(moyuMenuPrevPage, tr(l, "上一行", "上一行", "Previous Line"), false)
 	appendItem(moyuMenuNextChapter, tr(l, "下一章", "下一章", "Next Chapter"), false)
 	appendItem(moyuMenuPrevChapter, tr(l, "上一章", "上一章", "Previous Chapter"), false)
 	appendItem(moyuMenuOpenReaderTOC, tr(l, "章节目录与跳转", "章節目錄與跳轉", "Chapters & Jump"), false)
@@ -809,14 +805,6 @@ func (d *moyuDesktopUI) handleMenuCommand(hwnd, cmd uintptr) {
 			go d.cb.OnBossKey()
 		} else {
 			d.SetBossHidden(true)
-		}
-	case moyuMenuNextPage:
-		if d.cb.OnNextPage != nil {
-			go d.cb.OnNextPage()
-		}
-	case moyuMenuPrevPage:
-		if d.cb.OnPrevPage != nil {
-			go d.cb.OnPrevPage()
 		}
 	case moyuMenuNextChapter:
 		if d.cb.OnNextChapter != nil {
@@ -976,7 +964,11 @@ func moyuWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmLButtonDblClk:
 		if d.cb.OnOpenView != nil {
-			go d.cb.OnOpenView(hwnd, viewIDHub)
+			target := viewIDHub
+			if d.cfg.FloatMode == floatModeReader {
+				target = viewIDReader
+			}
+			go d.cb.OnOpenView(hwnd, target)
 		}
 		return 0
 	case wmRButtonUp:

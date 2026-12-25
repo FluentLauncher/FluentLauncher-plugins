@@ -182,9 +182,9 @@ func buildMoyuSettingsFloatBlocks(cfg Config, lang langCode) []pluginsdk.ViewBlo
 				pluginsdk.SliderControl("floatWidth",
 					tr(lang, "浮窗宽度", "浮窗寬度", "Bar Width"),
 					"", float64(cfg.FloatWidth), 260, 960, 10, " px"),
-				pluginsdk.SliderControl("floatLines",
-					tr(lang, "显示行数", "顯示行數", "Visible Lines"),
-					"", float64(cfg.FloatLines), 1, 4, 1, tr(lang, " 行", " 行", "")),
+				pluginsdk.SliderControl("floatHeight",
+					tr(lang, "浮窗高度", "浮窗高度", "Bar Height"),
+					"", float64(cfg.FloatHeight), 28, 600, 4, " px"),
 				pluginsdk.SliderControl("floatFontSize",
 					tr(lang, "浮窗字号", "浮窗字號", "Font Size"),
 					"", float64(cfg.FloatFontSize), 10, 22, 1, " px"),
@@ -329,7 +329,8 @@ func buildMoyuSettingsReaderBlocks(cfg Config, books []BookMeta, activeBookID st
 				},
 				{
 					ID:    "open-reader",
-					Title: tr(lang, "打开书架与阅读器", "開啟書架與閱讀器", "Open Bookshelf & Reader"),
+					Title: tr(lang, "打开主面板 · 隐蔽阅读", "開啟主面板 · 隱蔽閱讀", "Open Hub · Reader"),
+					Tone:  "primary",
 				},
 				{
 					ID:    "open-reader-toc",
@@ -564,9 +565,9 @@ func (v *viewManager) handleSettingsChange(targetID, value string) {
 			cfg.FloatWidth = n
 			updates[targetID] = n
 		}
-	case "floatLines":
-		if n, ok := parseInt(1, 4); ok {
-			cfg.FloatLines = n
+	case "floatHeight":
+		if n, ok := parseInt(28, 600); ok {
+			cfg.FloatHeight = n
 			updates[targetID] = n
 		}
 	case "floatFontSize":

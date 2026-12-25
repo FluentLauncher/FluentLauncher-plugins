@@ -71,13 +71,24 @@ func (v *viewManager) detachHubSessions() []viewSession {
 
 func (v *viewManager) open(req pluginsdk.ViewOpenRequest) pluginsdk.ViewModel {
 	viewID := req.ViewID
-	if viewID == "" {
-		viewID = viewIDHub
-	}
 	tab := req.Params["tab"]
-	if viewID == viewIDSettings {
+	openTOC := req.Params["toc"] == "1" || strings.EqualFold(req.Params["toc"], "true")
+
+	switch viewID {
+	case "", viewIDHub:
+		viewID = viewIDHub
+		tab = normalizeHubTab(tab)
+	case viewIDReader:
+		viewID = viewIDHub
+		tab = hubTabReader
+	case viewIDReaderTOC:
+		viewID = viewIDHub
+		tab = hubTabReader
+		openTOC = true
+	case viewIDSettings:
 		tab = normalizeSettingsTab(tab)
-	} else {
+	default:
+		viewID = viewIDHub
 		tab = normalizeHubTab(tab)
 	}
 
@@ -85,12 +96,12 @@ func (v *viewManager) open(req pluginsdk.ViewOpenRequest) pluginsdk.ViewModel {
 		sessionID: req.SessionID,
 		viewID:    viewID,
 		activeTab: tab,
-		readerTOC: viewID == viewIDHub && tab == hubTabReader && (req.Params["toc"] == "1" || strings.EqualFold(req.Params["toc"], "true")),
+		readerTOC: viewID == viewIDHub && tab == hubTabReader && openTOC,
 	}
 	if sess.readerTOC {
 		chapters := v.handler.reader.Chapters()
 		cfg := v.handler.getConfig()
-		page := v.handler.reader.CurrentPage(cfg.ReaderCharsPerPage, cfg.FloatLines, cfg.FloatStyle, v.handler.getLang())
+		page := v.handler.reader.CurrentPage(cfg.ReaderCharsPerPage, cfg.EffectiveFloatLines(), cfg.FloatStyle, v.handler.getLang())
 		for i, ch := range chapters {
 			if ch.Index == page.ChapterIndex {
 				sess.readerTOCPage = i / readerTOCPageSize
@@ -491,7 +502,7 @@ func (v *viewManager) handleHubAction(ctx context.Context, event pluginsdk.ViewE
 	case "reader-toggle-toc":
 		chapters := v.handler.reader.Chapters()
 		cfg := v.handler.getConfig()
-		page := v.handler.reader.CurrentPage(cfg.ReaderCharsPerPage, cfg.FloatLines, cfg.FloatStyle, lang)
+		page := v.handler.reader.CurrentPage(cfg.ReaderCharsPerPage, cfg.EffectiveFloatLines(), cfg.FloatStyle, lang)
 		v.mu.Lock()
 		if s, ok := v.sessions[event.SessionID]; ok {
 			s.readerTOC = !s.readerTOC
@@ -932,7 +943,7 @@ func (v *viewManager) executeReaderJump(raw string, lang langCode) string {
 	refresh := func() ReaderPage {
 		now := time.Now()
 		v.handler.refreshDesktopContent(now, v.handler.dashboard.Snapshot(now, cfg, lang))
-		return v.handler.reader.CurrentPage(cfg.ReaderCharsPerPage, cfg.FloatLines, cfg.FloatStyle, lang)
+		return v.handler.reader.CurrentPage(cfg.ReaderCharsPerPage, cfg.EffectiveFloatLines(), cfg.FloatStyle, lang)
 	}
 
 	// 1. Percentage: e.g. "35%" or "35.5%"
@@ -1053,7 +1064,7 @@ func (v *viewManager) populateReaderView(vm *pluginsdk.ViewModel, sess *viewSess
 	vm.SelectedItemID = activeID
 
 	chapters := v.handler.reader.Chapters()
-	page := v.handler.reader.CurrentPage(cfg.ReaderCharsPerPage, cfg.FloatLines, cfg.FloatStyle, lang)
+	page := v.handler.reader.CurrentPage(cfg.ReaderCharsPerPage, cfg.EffectiveFloatLines(), cfg.FloatStyle, lang)
 	if len(chapters) > 0 {
 		opts, curVal := buildChapterDropdownOptions(chapters, page.ChapterIndex)
 		vm.Dropdowns = []pluginsdk.ViewDropdown{

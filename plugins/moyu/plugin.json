@@ -1,7 +1,7 @@
 {
   "id": "official.moyu",
   "name": "摸鱼助手",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "protocolVersion": 1,
   "executable": "moyu.exe",
   "settingsView": "settings",

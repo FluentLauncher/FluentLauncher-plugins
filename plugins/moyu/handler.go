@@ -71,6 +71,12 @@ func newMoyuHandler() *moyuHandler {
 		OnPrevPage: func() {
 			h.flipReaderPage(-1)
 		},
+		OnNextChapter: func() {
+			h.stepReaderChapter(1)
+		},
+		OnPrevChapter: func() {
+			h.stepReaderChapter(-1)
+		},
 		OnBossKey: func() {
 			h.toggleBossKey(context.Background())
 		},
@@ -85,6 +91,9 @@ func newMoyuHandler() *moyuHandler {
 		},
 		OnOpenView: func(hwnd uintptr, viewID string) {
 			h.openViewFromDesktop(hwnd, viewID)
+		},
+		OnOpenReaderTOC: func(hwnd uintptr) {
+			h.openViewFromDesktopWithParams(hwnd, viewIDHub, map[string]string{"tab": hubTabReader, "toc": "1"})
 		},
 		OnAutoHideChange: func(hidden bool, reason string) {
 			if hidden {
@@ -610,6 +619,10 @@ func (h *moyuHandler) notifyHost(kind, title, msg, replaceID string) {
 }
 
 func (h *moyuHandler) openViewFromDesktop(hwnd uintptr, viewID string) {
+	h.openViewFromDesktopWithParams(hwnd, viewID, nil)
+}
+
+func (h *moyuHandler) openViewFromDesktopWithParams(hwnd uintptr, viewID string, params map[string]string) {
 	host := h.getHost()
 	if host == nil || !host.Supports("view.open", 1) {
 		return
@@ -617,7 +630,18 @@ func (h *moyuHandler) openViewFromDesktop(hwnd uintptr, viewID string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		if err := pluginsdk.OpenDesktopView(ctx, host, viewID, hwnd); err != nil {
+		var err error
+		if len(params) == 0 {
+			err = pluginsdk.OpenDesktopView(ctx, host, viewID, hwnd)
+		} else {
+			err = host.Call(ctx, "view.open", map[string]any{
+				"viewId":       viewID,
+				"params":       params,
+				"detached":     true,
+				"sourceWindow": hwnd,
+			}, nil)
+		}
+		if err != nil {
 			log.Printf("open moyu view %s from desktop: %v", viewID, err)
 		}
 	}()
@@ -885,7 +909,10 @@ func (h *moyuHandler) Query(ctx context.Context, q pluginsdk.Query) ([]pluginsdk
 				PreviewText: page.DetailText,
 				Actions: []pluginsdk.Action{
 					pluginsdk.NewOpenViewAction("open-reader", tr(lang, "打开书架阅读（目录/跳转/导入）", "開啟書架閱讀（目錄/跳轉/匯入）", "Open Reader Window"), viewIDHub, map[string]string{"tab": hubTabReader}, true),
-					{ID: "reader-import", Title: tr(lang, "导入本地书籍（TXT/MD/EPUB）", "匯入本機書籍（TXT/MD/EPUB）", "Import Local Book"), Kind: pluginsdk.KindInvoke},
+					pluginsdk.NewOpenViewAction("open-reader-toc", tr(lang, "打开章节目录与跳转", "開啟章節目錄與跳轉", "Open Chapters & Jump"), viewIDHub, map[string]string{"tab": hubTabReader, "toc": "1"}, true),
+					{ID: "reader-import", Title: tr(lang, "导入本地书籍（可多选 TXT/MD/EPUB）", "匯入本機書籍（可多選 TXT/MD/EPUB）", "Import Local Books"), Kind: pluginsdk.KindInvoke},
+					{ID: "reader-next-chapter", Title: tr(lang, "下一章", "下一章", "Next Chapter"), Kind: pluginsdk.KindInvoke},
+					{ID: "reader-prev-chapter", Title: tr(lang, "上一章", "上一章", "Previous Chapter"), Kind: pluginsdk.KindInvoke},
 					{ID: "reader-next", Title: tr(lang, "翻下一页", "翻下一頁", "Next Page"), Kind: pluginsdk.KindInvoke},
 					{ID: "reader-prev", Title: tr(lang, "翻上一页", "翻上一頁", "Previous Page"), Kind: pluginsdk.KindInvoke},
 					{ID: "float-reader-mode", Title: tr(lang, "发送到浮窗阅读", "傳送到浮窗閱讀", "Send to Floating Bar"), Kind: pluginsdk.KindInvoke},
@@ -984,6 +1011,10 @@ func (h *moyuHandler) Execute(ctx context.Context, req pluginsdk.ExecuteRequest)
 		h.flipReaderPage(1)
 	case "reader-prev":
 		h.flipReaderPage(-1)
+	case "reader-next-chapter":
+		h.stepReaderChapter(1)
+	case "reader-prev-chapter":
+		h.stepReaderChapter(-1)
 	case "reader-import":
 		h.views.importBookSync(ctx)
 		h.views.pushReaderIfOpen()

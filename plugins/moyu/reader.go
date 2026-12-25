@@ -42,10 +42,13 @@ var (
 	errFileTooLarge     = errors.New("file exceeds 32 MiB limit")
 	errUnsupportedFmt   = errors.New("unsupported book format (only .txt, .md, .markdown, .epub)")
 
-	reChapterCN    = regexp.MustCompile(`^第[零一二三四五六七八九十百千万两〇0-9]+[章节回卷集部篇](?:[ \t　:：·\-—]+.{0,44})?$`)
-	reChapterExtra = regexp.MustCompile(`^(?:序章|楔子|引子|尾声|后记|番外)(?:[ \t　:：·\-—]+.{0,44})?$`)
-	reChapterEN    = regexp.MustCompile(`(?i)^Chapter[ \t]+[0-9IVXLCDM]+(?:[ \t:：·\-–—]+.{0,44})?$`)
-	reChapterMD    = regexp.MustCompile(`^#{1,3}[ \t]+(.+)$`)
+	reChapterCN        = regexp.MustCompile(`^(?:(?:正文|第[零一二三四五六七八九十百千万两〇0-9]+[卷集部篇]|卷[零一二三四五六七八九十百千万两〇0-9]+)[ \t　:：·\-—]+)?第[零一二三四五六七八九十百千万两〇0-9]+[章节回卷集部篇](?:[ \t　:：·、,，.\-—]+.{0,44})?$`)
+	reChapterCNBracket = regexp.MustCompile(`^[【\[（(]第[零一二三四五六七八九十百千万两〇0-9]+[章节回卷集部篇][】\]）)](?:[ \t　:：·、,，.\-—]*.{0,44})?$`)
+	reChapterCNCompact = regexp.MustCompile(`^第[零一二三四五六七八九十百千万两〇0-9]+[章节回卷集部篇][^ \t　:：·、,，.\-—]{1,24}$`)
+	reChapterExtra     = regexp.MustCompile(`^(?:序章|楔子|引子|尾声|后记|番外)(?:[ \t　:：·、,，.\-—]+.{0,44})?$`)
+	reChapterEN        = regexp.MustCompile(`(?i)^Chapter[ \t]+[0-9IVXLCDM]+(?:[ \t:：·.\-–—]+.{0,44})?$`)
+	reChapterMD        = regexp.MustCompile(`^#{1,3}[ \t]+(.+)$`)
+	reChapterNum       = regexp.MustCompile(`^[0-9]{1,4}[ \t　、.．:：\-—]+[^ \t　0-9].{0,32}$`)
 )
 
 type readerStore struct {
@@ -854,6 +857,7 @@ func normalizeText(s string) string {
 
 func detectChapters(runes []rune, bookTitle string) []ChapterInfo {
 	var chapters []ChapterInfo
+	var numFallback []ChapterInfo
 	n := len(runes)
 	lineStart := 0
 	for i := 0; i <= n; i++ {
@@ -867,8 +871,18 @@ func detectChapters(runes []rune, bookTitle string) []ChapterInfo {
 				Title:  title,
 				Offset: lineStart,
 			})
+		} else if title, ok := matchNumericChapterHeading(rawLine); ok {
+			numFallback = append(numFallback, ChapterInfo{
+				Index:  len(numFallback),
+				Title:  title,
+				Offset: lineStart,
+			})
 		}
 		lineStart = i + 1
+	}
+
+	if len(chapters) == 0 && len(numFallback) >= 2 {
+		chapters = numFallback
 	}
 
 	if len(chapters) == 0 {
@@ -924,7 +938,28 @@ func matchChapterHeading(line string) (string, bool) {
 	if strings.ContainsRune(trimmed, '。') {
 		return "", false
 	}
-	if reChapterCN.MatchString(trimmed) || reChapterExtra.MatchString(trimmed) || reChapterEN.MatchString(trimmed) {
+	if reChapterCN.MatchString(trimmed) || reChapterCNBracket.MatchString(trimmed) || reChapterExtra.MatchString(trimmed) || reChapterEN.MatchString(trimmed) {
+		return trimmed, true
+	}
+	if runeCount <= 30 && !strings.ContainsAny(trimmed, "，。！？；“”\"!?;") && reChapterCNCompact.MatchString(trimmed) {
+		return trimmed, true
+	}
+	return "", false
+}
+
+func matchNumericChapterHeading(line string) (string, bool) {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return "", false
+	}
+	runeCount := utf8.RuneCountInString(trimmed)
+	if runeCount > 40 {
+		return "", false
+	}
+	if strings.ContainsAny(trimmed, "。！？；“”\"!?;") {
+		return "", false
+	}
+	if reChapterNum.MatchString(trimmed) {
 		return trimmed, true
 	}
 	return "", false

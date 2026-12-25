@@ -85,6 +85,18 @@ func (v *viewManager) open(req pluginsdk.ViewOpenRequest) pluginsdk.ViewModel {
 		sessionID: req.SessionID,
 		viewID:    viewID,
 		activeTab: tab,
+		readerTOC: viewID == viewIDHub && tab == hubTabReader && (req.Params["toc"] == "1" || strings.EqualFold(req.Params["toc"], "true")),
+	}
+	if sess.readerTOC {
+		chapters := v.handler.reader.Chapters()
+		cfg := v.handler.getConfig()
+		page := v.handler.reader.CurrentPage(cfg.ReaderCharsPerPage, cfg.FloatLines, cfg.FloatStyle, v.handler.getLang())
+		for i, ch := range chapters {
+			if ch.Index == page.ChapterIndex {
+				sess.readerTOCPage = i / readerTOCPageSize
+				break
+			}
+		}
 	}
 	v.mu.Lock()
 	v.sessions[req.SessionID] = sess
@@ -635,7 +647,8 @@ func (v *viewManager) handleHubAction(ctx context.Context, event pluginsdk.ViewE
 }
 
 // importBookSync calls dialogs.open synchronously inside the active viewEvent
-// interaction context so the host permits the native file picker.
+// interaction context so the host permits the native file picker. Supports selecting
+// multiple local books at once.
 func (v *viewManager) importBookSync(ctx context.Context) {
 	host := v.handler.getHost()
 	lang := v.handler.getLang()
@@ -644,7 +657,8 @@ func (v *viewManager) importBookSync(ctx context.Context) {
 		return
 	}
 	paths, err := pluginsdk.OpenFileDialog(ctx, host, pluginsdk.OpenDialogOptions{
-		Title: tr(lang, "导入本地电子书（TXT / MD / EPUB）", "匯入本機電子書（TXT / MD / EPUB）", "Import Local Book (TXT / MD / EPUB)"),
+		Title:    tr(lang, "导入本地电子书（可多选 TXT / MD / EPUB）", "匯入本機電子書（可多選 TXT / MD / EPUB）", "Import Local Books (Multi-select TXT / MD / EPUB)"),
+		Multiple: true,
 		Filters: []pluginsdk.FileFilter{
 			{Name: tr(lang, "电子书与文本", "電子書與文字", "Books & Text"), Extensions: []string{"txt", "md", "markdown", "epub"}},
 		},
@@ -658,15 +672,57 @@ func (v *viewManager) importBookSync(ctx context.Context) {
 	if len(paths) == 0 {
 		return
 	}
-	meta, importErr := v.handler.reader.ImportFile(paths[0])
-	if importErr != nil {
-		v.handler.notifyHost("error", tr(lang, "导入失败", "匯入失敗", "Import failed"), importErr.Error(), "moyu-import")
+
+	var (
+		imported int
+		failed   int
+		firstErr error
+		lastMeta BookMeta
+	)
+	for _, p := range paths {
+		meta, importErr := v.handler.reader.ImportFile(p)
+		if importErr != nil {
+			failed++
+			if firstErr == nil {
+				firstErr = importErr
+			}
+			continue
+		}
+		imported++
+		lastMeta = meta
+	}
+
+	if imported == 0 {
+		msg := ""
+		if firstErr != nil {
+			msg = firstErr.Error()
+		}
+		v.handler.notifyHost("error", tr(lang, "导入失败", "匯入失敗", "Import failed"), msg, "moyu-import")
 		return
 	}
-	_ = v.handler.reader.SelectBook(meta.ID)
+
+	_ = v.handler.reader.SelectBook(lastMeta.ID)
 	cfg := v.handler.getConfig()
 	v.handler.refreshDesktopContent(time.Now(), v.handler.dashboard.Snapshot(time.Now(), cfg, lang))
-	v.handler.notifyHost("success", tr(lang, "已导入书籍", "已匯入書籍", "Book imported"), meta.Title, "moyu-import")
+
+	switch {
+	case imported == 1 && failed == 0:
+		v.handler.notifyHost("success", tr(lang, "已导入书籍", "已匯入書籍", "Book imported"), lastMeta.Title, "moyu-import")
+	case failed == 0:
+		v.handler.notifyHost("success",
+			fmt.Sprintf(tr(lang, "已批量导入 %d 本书籍", "已批次匯入 %d 本書籍", "Imported %d books"), imported),
+			fmt.Sprintf("%s%s", tr(lang, "当前已切换至：", "目前已切換至：", "Active: "), lastMeta.Title),
+			"moyu-import")
+	default:
+		msg := lastMeta.Title
+		if firstErr != nil {
+			msg = firstErr.Error()
+		}
+		v.handler.notifyHost("warning",
+			fmt.Sprintf(tr(lang, "已导入 %d 本，%d 本失败", "已匯入 %d 本，%d 本失敗", "Imported %d, %d failed"), imported, failed),
+			msg,
+			"moyu-import")
+	}
 }
 
 func (v *viewManager) jumpChapterByDropdown(selected string) {
@@ -1016,7 +1072,7 @@ func (v *viewManager) populateReaderView(vm *pluginsdk.ViewModel, sess *viewSess
 	}
 
 	vm.HeaderActions = append([]pluginsdk.ViewButton{
-		{ID: "reader-import", Title: tr(lang, "导入书籍", "匯入書籍", "Import Book"), Icon: pluginsdk.IconBook},
+		{ID: "reader-import", Title: tr(lang, "导入书籍（可多选）", "匯入書籍（可多選）", "Import Books"), Icon: pluginsdk.IconBook},
 		{ID: "reader-toggle-toc", Title: tocBtnTitle},
 	}, vm.HeaderActions...)
 
@@ -1030,13 +1086,16 @@ func (v *viewManager) populateReaderView(vm *pluginsdk.ViewModel, sess *viewSess
 	}
 
 	blocks := []pluginsdk.ViewBlock{
-		{Kind: pluginsdk.BlockHeading, Title: chapterLabel, Subtitle: page.BookTitle},
-		{Kind: pluginsdk.BlockBadges, Badges: []string{
-			fmt.Sprintf("%.1f%%", page.ProgressPct),
-			fmt.Sprintf("%d / %d", page.Offset, page.TotalRunes),
-			fmt.Sprintf("%s %d/%d", tr(lang, "章", "章", "Ch"), min(page.ChapterIndex+1, max(1, len(chapters))), max(1, len(chapters))),
-			strings.ToUpper(activeFormat),
-		}},
+		{
+			Kind:     pluginsdk.BlockHeading,
+			Title:    chapterLabel,
+			Subtitle: fmt.Sprintf("%s · %d / %d", page.BookTitle, page.Offset, page.TotalRunes),
+			Badges: []string{
+				fmt.Sprintf("%.1f%%", page.ProgressPct),
+				fmt.Sprintf("%s %d/%d", tr(lang, "章", "章", "Ch"), min(page.ChapterIndex+1, max(1, len(chapters))), max(1, len(chapters))),
+				strings.ToUpper(activeFormat),
+			},
+		},
 		{
 			Kind: pluginsdk.BlockButtons,
 			Buttons: []pluginsdk.ViewButton{
@@ -1044,15 +1103,8 @@ func (v *viewManager) populateReaderView(vm *pluginsdk.ViewModel, sess *viewSess
 				{ID: "reader-prev", Title: tr(lang, "上一页", "上一頁", "Prev Page")},
 				{ID: "reader-next", Title: tr(lang, "下一页", "下一頁", "Next Page")},
 				{ID: "reader-next-chapter", Title: tr(lang, "下一章", "下一章", "Next Ch"), Disabled: len(chapters) <= 1 || page.ChapterIndex >= len(chapters)-1},
-				{ID: "reader-toggle-toc", Title: tocBtnTitle},
-			},
-		},
-		{
-			Kind: pluginsdk.BlockButtons,
-			Buttons: []pluginsdk.ViewButton{
-				{ID: "reader-import", Title: tr(lang, "导入 TXT/MD/EPUB", "匯入 TXT/MD/EPUB", "Import Book"), Icon: pluginsdk.IconBook},
-				{ID: "reader-send-float", Title: tr(lang, "发送到浮窗阅读", "傳送到浮窗閱讀", "Send to Bar")},
-				{ID: "reader-remove", Title: tr(lang, "移除当前书", "移除目前書", "Remove Book"), Icon: pluginsdk.IconTrash, Disabled: activeFormat == "builtin"},
+				{ID: "reader-send-float", Title: tr(lang, "浮窗阅读", "浮窗閱讀", "Send to Bar")},
+				{ID: "reader-remove", Title: tr(lang, "移除本书", "移除本書", "Remove"), Icon: pluginsdk.IconTrash, Disabled: activeFormat == "builtin"},
 			},
 		},
 	}

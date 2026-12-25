@@ -117,11 +117,14 @@ type DesktopContent struct {
 type DesktopCallbacks struct {
 	OnNextPage       func()
 	OnPrevPage       func()
+	OnNextChapter    func()
+	OnPrevChapter    func()
 	OnBossKey        func()
 	OnCycleStyle     func()
 	OnCycleMode      func()
 	OnToggleSetting  func(key string, value any)
 	OnOpenView       func(hwnd uintptr, viewID string)
+	OnOpenReaderTOC  func(hwnd uintptr)
 	OnAutoHideChange func(hidden bool, reason string)
 }
 

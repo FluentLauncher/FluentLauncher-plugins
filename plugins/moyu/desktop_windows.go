@@ -27,6 +27,9 @@ const (
 	moyuMenuBossHide         = 2001
 	moyuMenuNextPage         = 2002
 	moyuMenuPrevPage         = 2003
+	moyuMenuNextChapter      = 2015
+	moyuMenuPrevChapter      = 2016
+	moyuMenuOpenReaderTOC    = 2017
 	moyuMenuModeReader       = 2004
 	moyuMenuModeCountdown    = 2005
 	moyuMenuModeFeed         = 2006
@@ -763,6 +766,9 @@ func (d *moyuDesktopUI) showContextMenu(hwnd uintptr) {
 	appendSep()
 	appendItem(moyuMenuNextPage, tr(l, "下一行", "下一行", "Next Line"), false)
 	appendItem(moyuMenuPrevPage, tr(l, "上一行", "上一行", "Previous Line"), false)
+	appendItem(moyuMenuNextChapter, tr(l, "下一章", "下一章", "Next Chapter"), false)
+	appendItem(moyuMenuPrevChapter, tr(l, "上一章", "上一章", "Previous Chapter"), false)
+	appendItem(moyuMenuOpenReaderTOC, tr(l, "章节目录与跳转", "章節目錄與跳轉", "Chapters & Jump"), false)
 	appendSep()
 	appendItem(moyuMenuModeReader, tr(l, "模式：小说阅读", "模式：小說閱讀", "Mode: Reader"), d.cfg.FloatMode == floatModeReader)
 	appendItem(moyuMenuModeCountdown, tr(l, "模式：倒计时", "模式：倒數計時", "Mode: Countdown"), d.cfg.FloatMode == floatModeCountdown)
@@ -811,6 +817,18 @@ func (d *moyuDesktopUI) handleMenuCommand(hwnd, cmd uintptr) {
 	case moyuMenuPrevPage:
 		if d.cb.OnPrevPage != nil {
 			go d.cb.OnPrevPage()
+		}
+	case moyuMenuNextChapter:
+		if d.cb.OnNextChapter != nil {
+			go d.cb.OnNextChapter()
+		}
+	case moyuMenuPrevChapter:
+		if d.cb.OnPrevChapter != nil {
+			go d.cb.OnPrevChapter()
+		}
+	case moyuMenuOpenReaderTOC:
+		if d.cb.OnOpenReaderTOC != nil {
+			go d.cb.OnOpenReaderTOC(hwnd)
 		}
 	case moyuMenuModeReader:
 		d.cfg.FloatMode = floatModeReader

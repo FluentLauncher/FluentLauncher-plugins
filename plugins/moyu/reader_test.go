@@ -251,6 +251,36 @@ func TestChapterDetectionRegex(t *testing.T) {
 			t.Fatalf("chapter %d mismatch: got %q, want %q", i, chs[i].Title, want)
 		}
 	}
+
+	// Compact / prefixed / bracketed CN chapter styles
+	compactText := strings.Join([]string{
+		"第一章初入江湖",
+		"正文内容。",
+		"第2章、暗潮涌动",
+		"正文。",
+		"【第三章】破局",
+		"正文。",
+		"第一卷 第四章 归途",
+		"正文。",
+	}, "\n")
+	compactChs := detectChapters([]rune(compactText), "网文测试")
+	if len(compactChs) != 4 {
+		t.Fatalf("expected 4 compact/prefixed chapters, got %d: %+v", len(compactChs), compactChs)
+	}
+
+	// Numeric-only chapter fallback when no standard headings exist
+	numText := strings.Join([]string{
+		"001 启程",
+		"正文第一段。",
+		"002 相遇",
+		"正文第二段。",
+		"003 决战",
+		"正文第三段。",
+	}, "\n")
+	numChs := detectChapters([]rune(numText), "数字章测试")
+	if len(numChs) != 3 || numChs[0].Title != "001 启程" || numChs[2].Title != "003 决战" {
+		t.Fatalf("unexpected numeric fallback chapters: %+v", numChs)
+	}
 }
 
 func TestPagingBoundariesAndRuneSafety(t *testing.T) {

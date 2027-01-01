@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)][ValidateSet('build', 'push', 'release', 'tag')][string]$Action,
     [string]$Tag = '',
-    [string]$Repository = $env:GITHUB_REPOSITORY
+    [string]$Repository = $env:GITHUB_REPOSITORY,
+    [switch]$ForceAll
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'release-functions.ps1')
@@ -20,7 +21,11 @@ try {
             return
         }
     }
-    $planArgs = @{ Action = $Action; Tag = $Tag }
+    $planArgs = @{ Action = $Action; Tag = $Tag; ForceAll = $ForceAll.IsPresent }
+    $previousCatalogRel = ''
+    New-Item -ItemType Directory -Force -Path build | Out-Null
+    $previousCatalogAbs = Join-Path $projectRoot 'build/previous-catalog.json'
+    if (Test-Path -LiteralPath $previousCatalogAbs) { Remove-Item -LiteralPath $previousCatalogAbs -Force }
     if ($Action -ne 'build') {
         $planArgs.Tags = @(git tag --list)
         if ($LASTEXITCODE -ne 0) { throw 'Cannot read collection tags' }
@@ -32,23 +37,19 @@ try {
         $latestPublished = $planArgs.PublishedTags | Where-Object { $_ -cmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' } |
             Sort-Object { [version]$_.Substring(1) } -Descending | Select-Object -First 1
         if ($latestPublished) {
-            $tmpCatalog = Join-Path ([IO.Path]::GetTempPath()) ('fl-catalog-' + [guid]::NewGuid().ToString('N') + '.json')
-            try {
-                gh release download $latestPublished --repo $Repository --pattern 'catalog.json' --output $tmpCatalog
-                if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $tmpCatalog -PathType Leaf)) {
-                    throw "Cannot read published catalog.json for $latestPublished"
-                }
-                $planArgs.ReleasedVersions = Convert-CatalogToPluginVersions -CatalogJSON (Get-Content -LiteralPath $tmpCatalog -Raw)
-            } finally {
-                if (Test-Path -LiteralPath $tmpCatalog) { Remove-Item -LiteralPath $tmpCatalog -Force }
+            gh release download $latestPublished --repo $Repository --pattern 'catalog.json' --output $previousCatalogAbs
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $previousCatalogAbs -PathType Leaf)) {
+                throw "Cannot read published catalog.json for $latestPublished"
             }
+            $planArgs.ReleasedVersions = Convert-CatalogToPluginVersions -CatalogJSON (Get-Content -LiteralPath $previousCatalogAbs -Raw)
+            $previousCatalogRel = 'build/previous-catalog.json'
             $planArgs.ChangedFiles = @(git diff --name-only "$latestPublished..HEAD")
             if ($LASTEXITCODE -ne 0) { throw "Cannot diff changes since $latestPublished" }
         }
     }
     $plan = Get-PluginReleasePlan @planArgs
     $plan | Add-Member -NotePropertyName sha -NotePropertyValue $sha
-    New-Item -ItemType Directory -Force -Path build | Out-Null
+    $plan | Add-Member -NotePropertyName previousCatalog -NotePropertyValue $previousCatalogRel
     [IO.File]::WriteAllText((Join-Path $projectRoot 'build/plugin-release-plan.json'), ($plan | ConvertTo-Json -Depth 4) + "`n", [Text.UTF8Encoding]::new($false))
     if ($env:GITHUB_OUTPUT) {
         @("publish=$($plan.publish.ToString().ToLowerInvariant())", "skip=$($plan.skip.ToString().ToLowerInvariant())") |
@@ -56,6 +57,6 @@ try {
     }
     Write-Output "Plugin release plan: $Action $($plan.tag) at $sha (skip: $($plan.skip), changed: $($plan.changedPlugins -join ', '))"
     if ($Action -eq 'push' -and -not $plan.publish -and -not $plan.skip) {
-        Write-Output 'No plugin or SDK changes since the latest published release; building artifacts only.'
+        Write-Output 'No plugin runtime changes since the latest published release; building artifacts only.'
     }
 } finally { Pop-Location }

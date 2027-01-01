@@ -11,6 +11,10 @@ on:
         type: choice
         options: [build, release]
         default: build
+      bump_all:
+        description: 'Force patch version bump and rebuild for all plugins (e.g. shared SDK/dependency fix)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -44,7 +48,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ACTION: ${{ startsWith(github.ref, 'refs/tags/v') && 'tag' || (github.event_name == 'push' && 'push' || inputs.action) }}
-        run: ./scripts/prepare-release.ps1 -Action $env:RELEASE_ACTION -Tag $env:GITHUB_REF_NAME
+          BUMP_ALL: ${{ github.event_name == 'workflow_dispatch' && inputs.bump_all && 'true' || 'false' }}
+        run: ./scripts/prepare-release.ps1 -Action $env:RELEASE_ACTION -Tag $env:GITHUB_REF_NAME -ForceAll:($env:BUMP_ALL -eq 'true')
       - name: Validate plugins
         if: steps.release.outputs.skip != 'true'
         run: |

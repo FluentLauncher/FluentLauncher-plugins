@@ -1,4 +1,4 @@
-param([string]$Repository = $env:GITHUB_REPOSITORY)
+﻿param([string]$Repository = $env:GITHUB_REPOSITORY)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $projectRoot
@@ -10,7 +10,11 @@ try {
         if (-not (Test-Path -LiteralPath "build/release/$name" -PathType Leaf)) { throw "Missing release asset: $name" }
     }
     $archives = @(Get-ChildItem -LiteralPath build/release -Filter '*.zip' -File)
-    if ($archives.Count -eq 0) { throw 'Missing plugin ZIPs' }
+    $changedCount = @($plan.changedPlugins).Count
+    $hasPreviousCatalog = -not [string]::IsNullOrWhiteSpace($plan.previousCatalog)
+    if ($archives.Count -eq 0 -and ($changedCount -gt 0 -or -not $hasPreviousCatalog)) {
+        throw 'Missing plugin ZIPs'
+    }
     # A list query distinguishes an absent release from a failed API call.
     $existing = @(gh api --paginate "repos/$Repository/releases?per_page=100" --jq ".[] | select(.tag_name == `"$tag`") | {draft}")
     if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect existing releases' }

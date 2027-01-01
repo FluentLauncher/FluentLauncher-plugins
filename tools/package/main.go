@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -62,7 +63,55 @@ func main() {
 	}
 }
 
-func loadVersionOverrides(path string) (map[string]string, error) {
+type stringList []string
+
+func (s *stringList) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*s = nil
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var list []string
+		if err := json.Unmarshal(data, &list); err != nil {
+			return err
+		}
+		*s = list
+		return nil
+	}
+	var single string
+	if err := json.Unmarshal(data, &single); err != nil {
+		return err
+	}
+	if single != "" {
+		*s = []string{single}
+	}
+	return nil
+}
+
+type releasePlan struct {
+	Publish         bool              `json:"publish"`
+	PluginVersions  map[string]string `json:"pluginVersions"`
+	ChangedPlugins  stringList        `json:"changedPlugins"`
+	PreviousCatalog string            `json:"previousCatalog"`
+}
+
+func loadReleasePlan(path string) (releasePlan, error) {
+	if strings.TrimSpace(path) == "" {
+		return releasePlan{}, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return releasePlan{}, err
+	}
+	var plan releasePlan
+	if err := json.Unmarshal(raw, &plan); err != nil {
+		return releasePlan{}, fmt.Errorf("invalid versions file: %w", err)
+	}
+	return plan, nil
+}
+
+func loadCatalogEntries(path string) (map[string]entry, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, nil
 	}
@@ -71,12 +120,62 @@ func loadVersionOverrides(path string) (map[string]string, error) {
 		return nil, err
 	}
 	var doc struct {
-		PluginVersions map[string]string `json:"pluginVersions"`
+		SchemaVersion int     `json:"schemaVersion"`
+		Plugins       []entry `json:"plugins"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, fmt.Errorf("invalid versions file: %w", err)
+		return nil, fmt.Errorf("invalid previous catalog: %w", err)
 	}
-	return doc.PluginVersions, nil
+	out := make(map[string]entry, len(doc.Plugins))
+	for _, p := range doc.Plugins {
+		out[p.ID] = p
+	}
+	return out, nil
+}
+
+func validReleaseAsset(repository string, a asset, ext string) bool {
+	u, err := url.Parse(a.URL)
+	prefix := "/" + repository + "/releases/download/"
+	if err != nil || u.Scheme != "https" || u.Host != "github.com" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	if !strings.HasPrefix(u.Path, prefix) {
+		return false
+	}
+	parts := strings.Split(strings.TrimPrefix(u.Path, prefix), "/")
+	if len(parts) != 2 || parts[0] == "" || !strings.HasSuffix(parts[1], ext) {
+		return false
+	}
+	sum, err := hex.DecodeString(a.SHA256)
+	return err == nil && len(sum) == sha256.Size && a.Size > 0
+}
+
+func reusableAssets(repository string, prev entry, hasPrev bool, changed bool, targetVersion string, protocolVersion int, iconData []byte) (map[string]asset, *asset, bool) {
+	if changed || !hasPrev {
+		return nil, nil, false
+	}
+	if prev.Version != targetVersion || prev.ProtocolVersion != protocolVersion {
+		return nil, nil, false
+	}
+	pkg, ok := prev.Platforms["windows-amd64"]
+	if !ok || !validReleaseAsset(repository, pkg, ".zip") {
+		return nil, nil, false
+	}
+	var iconCopy *asset
+	if len(iconData) > 0 {
+		if prev.Icon == nil || !validReleaseAsset(repository, *prev.Icon, ".png") {
+			return nil, nil, false
+		}
+		sum := sha256.Sum256(iconData)
+		if prev.Icon.Size != int64(len(iconData)) || !strings.EqualFold(prev.Icon.SHA256, hex.EncodeToString(sum[:])) {
+			return nil, nil, false
+		}
+		c := *prev.Icon
+		iconCopy = &c
+	} else if prev.Icon != nil {
+		return nil, nil, false
+	}
+	return map[string]asset{"windows-amd64": pkg}, iconCopy, true
 }
 
 // rewriteManifestVersion updates the top-level "version" field of a plugin.json
@@ -133,9 +232,21 @@ func build(tag, repository string, signed bool, versionsFile string) error {
 			return fmt.Errorf("plugin signing keys do not match")
 		}
 	}
-	versionOverrides, err := loadVersionOverrides(versionsFile)
+	plan, err := loadReleasePlan(versionsFile)
 	if err != nil {
 		return err
+	}
+	versionOverrides := plan.PluginVersions
+	changedSet := make(map[string]bool, len(plan.ChangedPlugins))
+	for _, id := range plan.ChangedPlugins {
+		changedSet[id] = true
+	}
+	var prevCatalog map[string]entry
+	if plan.Publish && strings.TrimSpace(plan.PreviousCatalog) != "" {
+		prevCatalog, err = loadCatalogEntries(plan.PreviousCatalog)
+		if err != nil {
+			return err
+		}
 	}
 	data, err := os.ReadFile("catalog.source.json")
 	if err != nil {
@@ -154,6 +265,8 @@ func build(tag, repository string, signed bool, versionsFile string) error {
 	}
 	defer os.RemoveAll(stage)
 	seen := map[string]bool{}
+	builtCount := 0
+	reusedCount := 0
 	for i := range entries {
 		e := &entries[i]
 		if !regexp.MustCompile(`^official\.[a-z0-9_-]+$`).MatchString(e.ID) || seen[e.ID] {
@@ -186,25 +299,37 @@ func build(tag, repository string, signed bool, versionsFile string) error {
 		e.Author, e.Homepage = m.Author, m.Homepage
 		e.RequiredHostServices = m.RequiredHostServices
 		e.HostServices = m.HostServices
-		var resources []packageResource
+		var iconData []byte
 		if m.Icon != "" {
 			if !fs.ValidPath(m.Icon) || strings.ContainsAny(m.Icon, `\:`) || filepath.Ext(m.Icon) != ".png" {
 				return fmt.Errorf("invalid icon path: %s", e.ID)
 			}
-			data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(m.Icon)))
+			iconData, err = os.ReadFile(filepath.Join(dir, filepath.FromSlash(m.Icon)))
 			if err != nil {
 				return err
 			}
-			if len(data) == 0 || len(data) > 1<<20 {
+			if len(iconData) == 0 || len(iconData) > 1<<20 {
 				return fmt.Errorf("invalid icon size: %s", e.ID)
 			}
-			resources = append(resources, packageResource{m.Icon, data})
+		}
+		if prevCatalog != nil {
+			prevEntry, hasPrev := prevCatalog[e.ID]
+			if reusedPlatforms, reusedIcon, ok := reusableAssets(repository, prevEntry, hasPrev, changedSet[e.ID], m.Version, m.ProtocolVersion, iconData); ok {
+				e.Platforms = reusedPlatforms
+				e.Icon = reusedIcon
+				reusedCount++
+				continue
+			}
+		}
+		var resources []packageResource
+		if len(iconData) > 0 {
+			resources = append(resources, packageResource{m.Icon, iconData})
 			iconName := e.ID + "-" + m.Version + "-icon.png"
-			if err := os.WriteFile(filepath.Join(stage, iconName), data, 0644); err != nil {
+			if err := os.WriteFile(filepath.Join(stage, iconName), iconData, 0644); err != nil {
 				return err
 			}
-			sum := sha256.Sum256(data)
-			e.Icon = &asset{URL: "https://github.com/" + repository + "/releases/download/" + tag + "/" + iconName, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data))}
+			sum := sha256.Sum256(iconData)
+			e.Icon = &asset{URL: "https://github.com/" + repository + "/releases/download/" + tag + "/" + iconName, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(iconData))}
 		}
 		exe := filepath.Join(stage, m.Executable)
 		cmd := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w", "-o", exe, "./"+filepath.ToSlash(dir))
@@ -227,6 +352,7 @@ func build(tag, repository string, signed bool, versionsFile string) error {
 		}
 		sum := sha256.Sum256(blob)
 		e.Platforms = map[string]asset{"windows-amd64": {URL: "https://github.com/" + repository + "/releases/download/" + tag + "/" + name, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(blob))}}
+		builtCount++
 	}
 	catalog, err := json.MarshalIndent(struct {
 		SchemaVersion int     `json:"schemaVersion"`
@@ -254,7 +380,7 @@ func build(tag, repository string, signed bool, versionsFile string) error {
 	if err := os.Rename(stage, filepath.Join("build", "release")); err != nil {
 		return err
 	}
-	fmt.Println("Built plugin ZIPs and catalogue in build/release")
+	fmt.Printf("Built plugin ZIPs and catalogue in build/release (built: %d, reused: %d)\n", builtCount, reusedCount)
 	return nil
 }
 

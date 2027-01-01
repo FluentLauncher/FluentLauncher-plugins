@@ -38,22 +38,31 @@ function Convert-CatalogToPluginVersions {
 function Get-ChangedPluginIDs {
     param(
         [string[]]$PluginIDs = @(),
-        [string[]]$ChangedFiles = @()
+        [string[]]$ChangedFiles = @(),
+        [switch]$ForceAll
     )
+    if ($ForceAll) {
+        return @($PluginIDs | Sort-Object)
+    }
     $known = @{}
     foreach ($id in $PluginIDs) { $known[$id] = $true }
     $affected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($rawPath in $ChangedFiles) {
         $path = ($rawPath -replace '\\', '/').Trim()
         if (-not $path) { continue }
-        # Shared SDK code or root Go module updates affect every plugin binary.
-        if ($path -cmatch '^sdk/.+(\.go|go\.mod|go\.sum)$' -or $path -eq 'go.mod' -or $path -eq 'go.sum') {
+        # Only core JSON-RPC transport changes affect every plugin automatically.
+        # Additive SDK types/helpers, test files, and go.mod edits do not force
+        # unrelated plugins to bump; use -ForceAll (workflow_dispatch bump_all) when needed.
+        if ($path -cmatch '^sdk/internal/rpc/.+\.go$' -and $path -cnotmatch '_test\.go$') {
             foreach ($id in $PluginIDs) { [void]$affected.Add($id) }
             break
         }
-        if ($path -cmatch '^plugins/([a-z0-9_-]+)/') {
+        if ($path -cmatch '^plugins/([a-z0-9_-]+)/(.+)$') {
             $id = 'official.' + $Matches[1]
-            if ($known.ContainsKey($id)) { [void]$affected.Add($id) }
+            $rel = $Matches[2]
+            if (-not $known.ContainsKey($id)) { continue }
+            if ($rel -cmatch '(^|/)[^/]+_test\.go$' -or $rel -cmatch '\.md$') { continue }
+            [void]$affected.Add($id)
         }
     }
     return @($affected | Sort-Object)
@@ -110,7 +119,8 @@ function Get-PluginReleasePlan {
         [string[]]$PublishedTags = @(),
         [hashtable]$PluginVersions = @{},
         [hashtable]$ReleasedVersions = @{},
-        [string[]]$ChangedFiles = @()
+        [string[]]$ChangedFiles = @(),
+        [switch]$ForceAll
     )
     $plan = [pscustomobject]@{
         action         = $Action
@@ -125,7 +135,7 @@ function Get-PluginReleasePlan {
     $pattern = '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
     $published = @($PublishedTags | Where-Object { $_ -cmatch $pattern })
     $latestPublished = $published | Sort-Object { [version]$_.Substring(1) } -Descending | Select-Object -First 1
-    $changedByDiff = @(Get-ChangedPluginIDs -PluginIDs @($PluginVersions.Keys) -ChangedFiles $ChangedFiles)
+    $changedByDiff = @(Get-ChangedPluginIDs -PluginIDs @($PluginVersions.Keys) -ChangedFiles $ChangedFiles -ForceAll:$ForceAll)
     $resolved = Resolve-EffectivePluginVersions -Current $PluginVersions -Released $ReleasedVersions -ChangedPlugins $changedByDiff
     $plan.pluginVersions = $resolved.Versions
     $plan.changedPlugins = $resolved.Changed

@@ -52,14 +52,52 @@ Assert-Equal $consecutive.publish $true
 Assert-Equal $consecutive.pluginVersions['official.english'] '1.4.2'
 Assert-Equal $consecutive.pluginVersions['official.echo'] '1.0.2'
 
-# SDK or go.mod change auto-bumps patch versions of all plugins.
-$sdkChange = Get-PluginReleasePlan -Action push -Tags $tags `
+# Plugin test files and markdown docs do not trigger a release.
+$testOnly = Get-PluginReleasePlan -Action push -Tags $tags @twoPlugins `
+    -ChangedFiles @('plugins/english/handler_test.go', 'plugins/echo/README.md')
+Assert-Equal $testOnly.publish $false
+
+# Additive SDK changes (e.g. sdk/host.go) and go.mod do NOT force unrelated plugins to bump;
+# only the plugins whose own runtime files changed are bumped.
+$sdkPlusSingle = Get-PluginReleasePlan -Action push -Tags $tags `
     -PluginVersions @{ 'official.echo' = '1.0.0'; 'official.english' = '1.4.0' } `
     -ReleasedVersions @{ 'official.echo' = '1.0.2'; 'official.english' = '1.4.1' } `
-    -ChangedFiles @('sdk/pluginsdk.go')
-Assert-Equal $sdkChange.publish $true
-Assert-Equal $sdkChange.pluginVersions['official.english'] '1.4.2'
-Assert-Equal $sdkChange.pluginVersions['official.echo'] '1.0.3'
+    -ChangedFiles @('sdk/host.go', 'sdk/host_test.go', 'go.mod', 'plugins/english/views.go')
+Assert-Equal $sdkPlusSingle.publish $true
+Assert-Equal $sdkPlusSingle.pluginVersions['official.english'] '1.4.2'
+Assert-Equal $sdkPlusSingle.pluginVersions['official.echo'] '1.0.2'
+Assert-Equal ($sdkPlusSingle.changedPlugins -join ',') 'official.english'
+
+# SDK-only additive change without plugin changes builds artifacts without publishing.
+$sdkAdditiveOnly = Get-PluginReleasePlan -Action push -Tags $tags `
+    -PluginVersions @{ 'official.echo' = '1.0.0'; 'official.english' = '1.4.0' } `
+    -ReleasedVersions @{ 'official.echo' = '1.0.2'; 'official.english' = '1.4.1' } `
+    -ChangedFiles @('sdk/host.go', 'sdk/pluginsdk.go')
+Assert-Equal $sdkAdditiveOnly.publish $false
+
+# Core RPC transport changes (non-test) auto-bump all plugins, while RPC test files do not.
+$rpcTestOnly = Get-PluginReleasePlan -Action push -Tags $tags `
+    -PluginVersions @{ 'official.echo' = '1.0.0'; 'official.english' = '1.4.0' } `
+    -ReleasedVersions @{ 'official.echo' = '1.0.2'; 'official.english' = '1.4.1' } `
+    -ChangedFiles @('sdk/internal/rpc/peer_test.go')
+Assert-Equal $rpcTestOnly.publish $false
+
+$rpcChange = Get-PluginReleasePlan -Action push -Tags $tags `
+    -PluginVersions @{ 'official.echo' = '1.0.0'; 'official.english' = '1.4.0' } `
+    -ReleasedVersions @{ 'official.echo' = '1.0.2'; 'official.english' = '1.4.1' } `
+    -ChangedFiles @('sdk/internal/rpc/peer.go')
+Assert-Equal $rpcChange.publish $true
+Assert-Equal $rpcChange.pluginVersions['official.english'] '1.4.2'
+Assert-Equal $rpcChange.pluginVersions['official.echo'] '1.0.3'
+
+# Manual -ForceAll (workflow_dispatch bump_all) bumps every plugin explicitly.
+$forcedAll = Get-PluginReleasePlan -Action release -Tags $tags `
+    -PluginVersions @{ 'official.echo' = '1.0.0'; 'official.english' = '1.4.0' } `
+    -ReleasedVersions @{ 'official.echo' = '1.0.2'; 'official.english' = '1.4.1' } `
+    -ChangedFiles @('sdk/host.go') -ForceAll
+Assert-Equal $forcedAll.publish $true
+Assert-Equal $forcedAll.pluginVersions['official.english'] '1.4.2'
+Assert-Equal $forcedAll.pluginVersions['official.echo'] '1.0.3'
 
 # Manual minor/major bump in plugin.json always takes precedence over CI auto-patch.
 $manualMinor = Get-PluginReleasePlan -Action push -Tags $tags `
@@ -164,6 +202,10 @@ try {
     Assert-Equal $plan.publish $true
     Assert-Equal $plan.tag 'v1.0.2'
     Assert-Equal $plan.pluginVersions.'official.echo' '1.0.1'
+    Assert-Equal $plan.previousCatalog 'build/previous-catalog.json'
+    if (-not (Test-Path -LiteralPath (Join-Path $testRoot 'build/previous-catalog.json') -PathType Leaf)) {
+        throw 'previous-catalog.json was not saved for incremental packaging'
+    }
 
     $global:pluginReleaseTest.ChangedFiles = @()
     [IO.File]::WriteAllText($manifestPath, '{"id":"official.echo","version":"0.9.0"}', $utf8)

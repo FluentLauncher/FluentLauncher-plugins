@@ -69,7 +69,7 @@ func (v *viewManager) buildSettingsModel(sess *viewSession, cfg Config) pluginsd
 
 	switch tab {
 	case stabFloat:
-		vm.Blocks = buildMoyuSettingsFloatBlocks(cfg, lang)
+		vm.Blocks = buildMoyuSettingsFloatBlocks(cfg, v.handler.isFloatStartupHidden(), v.handler.isTaskbarStartupHidden(), lang)
 	case stabReader:
 		vm.Blocks = buildMoyuSettingsReaderBlocks(cfg, v.handler.reader.Books(), v.handler.reader.ActiveBookID(), lang)
 	case stabHealth:
@@ -141,7 +141,16 @@ func buildMoyuSettingsWorkBlocks(cfg Config, lang langCode) []pluginsdk.ViewBloc
 	}
 }
 
-func buildMoyuSettingsFloatBlocks(cfg Config, lang langCode) []pluginsdk.ViewBlock {
+func buildMoyuSettingsFloatBlocks(cfg Config, floatStartupHidden, taskbarStartupHidden bool, lang langCode) []pluginsdk.ViewBlock {
+	startupHint := tr(lang, "开机自启已暂隐，按快捷键或重切开关恢复", "開機自啟已暫隱，按快捷鍵或重切開關恢復", "Hidden at login startup; toggle or use shortcut to show")
+	floatDesc := ""
+	if floatStartupHidden {
+		floatDesc = startupHint
+	}
+	taskbarDesc := ""
+	if taskbarStartupHidden {
+		taskbarDesc = startupHint
+	}
 	return []pluginsdk.ViewBlock{
 		{
 			Kind:    pluginsdk.BlockGrid,
@@ -151,10 +160,10 @@ func buildMoyuSettingsFloatBlocks(cfg Config, lang langCode) []pluginsdk.ViewBlo
 			Children: []pluginsdk.ViewBlock{
 				pluginsdk.SwitchControl("showFloat",
 					tr(lang, "桌面隐蔽浮窗", "桌面隱蔽浮窗", "Floating Bar"),
-					"", cfg.ShowFloat),
+					floatDesc, cfg.ShowFloat),
 				pluginsdk.SwitchControl("showTaskbar",
 					tr(lang, "Win11 任务栏内嵌", "Win11 工作列內嵌", "Taskbar Strip"),
-					"", cfg.ShowTaskbar),
+					taskbarDesc, cfg.ShowTaskbar),
 				pluginsdk.SelectControl("floatMode",
 					tr(lang, "展示内容", "展示內容", "Content Mode"),
 					"", cfg.FloatMode,

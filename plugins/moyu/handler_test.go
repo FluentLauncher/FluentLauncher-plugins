@@ -723,3 +723,206 @@ func TestReaderTOCAndQuickJump(t *testing.T) {
 		t.Fatalf("expected ChapterIndex 1 after Execute prev-chapter, got %d", got)
 	}
 }
+
+type recordingDesktop struct {
+	mu         sync.Mutex
+	cfg        Config
+	bossHidden bool
+	hasViews   bool
+	applyCalls int
+}
+
+func (r *recordingDesktop) ApplyConfig(cfg Config) {
+	r.mu.Lock()
+	r.cfg = cfg.Normalize()
+	r.applyCalls++
+	r.mu.Unlock()
+}
+func (r *recordingDesktop) SetTheme(pluginsdk.Theme)       {}
+func (r *recordingDesktop) SetLang(langCode)               {}
+func (r *recordingDesktop) SetDataDir(string)              {}
+func (r *recordingDesktop) SetContent(DesktopContent)      {}
+func (r *recordingDesktop) SetBossHidden(hidden bool)      { r.mu.Lock(); r.bossHidden = hidden; r.mu.Unlock() }
+func (r *recordingDesktop) SetHasViews(v bool)             { r.mu.Lock(); r.hasViews = v; r.mu.Unlock() }
+func (r *recordingDesktop) IsBossHidden() bool             { r.mu.Lock(); defer r.mu.Unlock(); return r.bossHidden }
+func (r *recordingDesktop) IsAutoHidden() bool             { return false }
+func (r *recordingDesktop) Close()                         {}
+func (r *recordingDesktop) HasActivity() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.cfg.ShowFloat || r.cfg.ShowTaskbar || r.bossHidden || r.hasViews
+}
+func (r *recordingDesktop) snapshot() Config {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.cfg
+}
+
+func swapDesktopForTest(h *moyuHandler) *recordingDesktop {
+	if h.desktop != nil {
+		h.desktop.Close()
+	}
+	rec := &recordingDesktop{cfg: DefaultConfig()}
+	h.desktop = rec
+	return rec
+}
+
+func waitForCondition(t *testing.T, timeout time.Duration, check func() bool, msg string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		if check() {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(msg)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+}
+
+func TestOpenedAtLoginHidesOverlaysUntilExplicitRestore(t *testing.T) {
+	h := newMoyuHandler()
+	defer h.Close()
+	rec := swapDesktopForTest(h)
+
+	host := newFakeHost(t.TempDir())
+	host.cfg.OpenedAtLogin = true
+	host.settings["showFloat"] = true
+	host.settings["showTaskbar"] = true
+	h.SetHost(host)
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		cfg := h.getConfig()
+		return cfg.ShowFloat && cfg.ShowTaskbar
+	}, "expected persisted showFloat/showTaskbar settings to load")
+
+	// Persisted settings stay true, while actual desktop overlays stay hidden.
+	got := rec.snapshot()
+	if got.ShowFloat || got.ShowTaskbar {
+		t.Fatalf("expected both float and taskbar hidden on login startup, got float=%v taskbar=%v", got.ShowFloat, got.ShowTaskbar)
+	}
+	if active, err := h.HasActivity(context.Background()); err != nil || !active {
+		t.Fatalf("expected HasActivity=true while overlays are hidden at login, got active=%v err=%v", active, err)
+	}
+
+	// Changing unrelated settings must not accidentally show the hidden overlays.
+	cfgEdit := h.getConfig()
+	cfgEdit.MonthlySalary = 22000
+	h.applyConfigUpdates(cfgEdit, map[string]any{"monthlySalary": 22000}, 0)
+	got = rec.snapshot()
+	if got.ShowFloat || got.ShowTaskbar {
+		t.Fatalf("unrelated setting update unhid login-suppressed overlays: %+v", got)
+	}
+
+	// Search & hub labels reflect current hidden state rather than persisted true.
+	ctx := context.Background()
+	results, err := h.Query(ctx, pluginsdk.Query{Text: "float", MaxResults: 10})
+	if err != nil || len(results) == 0 {
+		t.Fatalf("Query float failed: %v", err)
+	}
+	if results[0].Title != "显示桌面隐蔽浮窗条" {
+		t.Fatalf("expected float query title to offer showing bar, got %q", results[0].Title)
+	}
+	vm, err := h.OpenView(ctx, pluginsdk.ViewOpenRequest{SessionID: "hub-login", ViewID: viewIDHub})
+	if err != nil {
+		t.Fatalf("OpenView hub failed: %v", err)
+	}
+	foundShowBtn := false
+	for _, btn := range vm.HeaderActions {
+		if btn.ID == "toggle-float" && btn.Title == "显示浮窗" {
+			foundShowBtn = true
+		}
+	}
+	if !foundShowBtn {
+		t.Fatalf("expected hub toggle-float button to say 显示浮窗, got %+v", vm.HeaderActions)
+	}
+	_ = h.CloseView(ctx, pluginsdk.ViewCloseRequest{SessionID: "hub-login"})
+
+	// First toggle-reader-bar restores float immediately without flipping persisted setting to false.
+	if err := h.ExecuteCommand(ctx, pluginsdk.ExecuteCommandRequest{CommandID: "toggle-reader-bar"}); err != nil {
+		t.Fatalf("toggle-reader-bar failed: %v", err)
+	}
+	got = rec.snapshot()
+	if !got.ShowFloat || got.ShowTaskbar {
+		t.Fatalf("expected only float restored after toggle-reader-bar, got float=%v taskbar=%v", got.ShowFloat, got.ShowTaskbar)
+	}
+	if !h.getConfig().ShowFloat {
+		t.Fatalf("expected persisted ShowFloat to remain true")
+	}
+
+	// First toggle-taskbar restores taskbar immediately.
+	if err := h.ExecuteCommand(ctx, pluginsdk.ExecuteCommandRequest{CommandID: "toggle-taskbar"}); err != nil {
+		t.Fatalf("toggle-taskbar failed: %v", err)
+	}
+	got = rec.snapshot()
+	if !got.ShowFloat || !got.ShowTaskbar {
+		t.Fatalf("expected both float and taskbar visible after toggle-taskbar, got float=%v taskbar=%v", got.ShowFloat, got.ShowTaskbar)
+	}
+
+	// Subsequent toggle-reader-bar behaves normally and turns ShowFloat off.
+	if err := h.ExecuteCommand(ctx, pluginsdk.ExecuteCommandRequest{CommandID: "toggle-reader-bar"}); err != nil {
+		t.Fatalf("second toggle-reader-bar failed: %v", err)
+	}
+	if h.getConfig().ShowFloat || rec.snapshot().ShowFloat {
+		t.Fatalf("expected second toggle-reader-bar to disable ShowFloat")
+	}
+}
+
+func TestOpenedAtLoginBossKeyRestoresAllOverlaysInOnePress(t *testing.T) {
+	h := newMoyuHandler()
+	defer h.Close()
+	rec := swapDesktopForTest(h)
+
+	host := newFakeHost(t.TempDir())
+	host.cfg.OpenedAtLogin = true
+	host.settings["showFloat"] = true
+	host.settings["showTaskbar"] = true
+	h.SetHost(host)
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		cfg := h.getConfig()
+		return cfg.ShowFloat && cfg.ShowTaskbar
+	}, "expected persisted settings to load")
+
+	if got := rec.snapshot(); got.ShowFloat || got.ShowTaskbar {
+		t.Fatalf("expected overlays hidden on login startup, got %+v", got)
+	}
+
+	ctx := context.Background()
+	// One press of boss-key restores both float and taskbar overlays.
+	if err := h.ExecuteCommand(ctx, pluginsdk.ExecuteCommandRequest{CommandID: "boss-key"}); err != nil {
+		t.Fatalf("boss-key restore failed: %v", err)
+	}
+	if h.isBossHidden() {
+		t.Fatalf("expected boss-key to restore login-hidden overlays instead of entering bossHidden")
+	}
+	if got := rec.snapshot(); !got.ShowFloat || !got.ShowTaskbar {
+		t.Fatalf("expected both overlays visible after boss-key, got float=%v taskbar=%v", got.ShowFloat, got.ShowTaskbar)
+	}
+
+	// Next press of boss-key hides normally.
+	if err := h.ExecuteCommand(ctx, pluginsdk.ExecuteCommandRequest{CommandID: "boss-key"}); err != nil {
+		t.Fatalf("boss-key hide failed: %v", err)
+	}
+	if !h.isBossHidden() {
+		t.Fatalf("expected boss-key to hide overlays on second press")
+	}
+}
+
+func TestNormalStartupShowsConfiguredOverlays(t *testing.T) {
+	h := newMoyuHandler()
+	defer h.Close()
+	rec := swapDesktopForTest(h)
+
+	host := newFakeHost(t.TempDir())
+	host.cfg.OpenedAtLogin = false
+	host.settings["showFloat"] = true
+	host.settings["showTaskbar"] = true
+	h.SetHost(host)
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		got := rec.snapshot()
+		return got.ShowFloat && got.ShowTaskbar
+	}, "expected normal startup to show configured float and taskbar overlays")
+}

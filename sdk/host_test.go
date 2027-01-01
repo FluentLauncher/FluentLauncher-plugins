@@ -66,7 +66,17 @@ func TestHostServicesCallbackDuringQueryAndOldHostFallback(t *testing.T) {
 	if legacy.Results[0].Title != "legacy" {
 		t.Fatal("old host fallback failed")
 	}
-	call("configureHost", HostConfiguration{APIVersion: 1, Services: []HostService{{Name: "clipboard.readText", Version: 1}}})
+	call("configureHost", HostConfiguration{
+		APIVersion:    1,
+		OpenedAtLogin: true,
+		Services:      []HostService{{Name: "clipboard.readText", Version: 1}},
+	})
+	handler.mu.RLock()
+	openedAtLogin := handler.host != nil && handler.host.Configuration().OpenedAtLogin
+	handler.mu.RUnlock()
+	if !openedAtLogin {
+		t.Fatal("openedAtLogin flag was not propagated through configureHost")
+	}
 	call("settingsChanged", map[string]any{})
 	if handler.changes.Load() != 1 {
 		t.Fatal("configuration change event was not delivered")

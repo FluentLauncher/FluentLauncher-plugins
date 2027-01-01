@@ -19,9 +19,11 @@ type moyuHandler struct {
 	cfgGen       uint64
 	lang         langCode
 	theme        pluginsdk.Theme
-	dataDir      string
-	bossHidden   bool
-	savedHubTabs []string
+	dataDir            string
+	bossHidden         bool
+	startupHideFloat   bool
+	startupHideTaskbar bool
+	savedHubTabs       []string
 
 	feedSource     string
 	feedStep       int
@@ -145,11 +147,11 @@ func (h *moyuHandler) tick(now time.Time) {
 	lang := h.lang
 	bossHidden := h.bossHidden
 	feedSrc := h.feedSource
+	anyOverlayVisible := !bossHidden && (h.isFloatActiveLocked() || h.isTaskbarActiveLocked())
 
-	shouldScroll := !bossHidden &&
+	shouldScroll := anyOverlayVisible &&
 		cfg.FloatMode == floatModeReader &&
 		cfg.ReaderAutoScrollSec > 0 &&
-		(cfg.ShowFloat || cfg.ShowTaskbar) &&
 		now.Sub(h.lastAutoScroll) >= time.Duration(cfg.ReaderAutoScrollSec)*time.Second
 	if shouldScroll {
 		h.lastAutoScroll = now
@@ -171,7 +173,7 @@ func (h *moyuHandler) tick(now time.Time) {
 		h.views.pushReaderIfOpen()
 	}
 
-	if cfg.FloatMode == floatModeFeed && cfg.EnableNetworkFeeds && (cfg.ShowFloat || cfg.ShowTaskbar) {
+	if cfg.FloatMode == floatModeFeed && cfg.EnableNetworkFeeds && anyOverlayVisible {
 		if items, _ := h.feeds.Cached(feedSrc); len(items) == 0 {
 			h.views.ensureFeedFetchAsync(feedSrc, false)
 		}
@@ -237,6 +239,58 @@ func (h *moyuHandler) isBossHidden() bool {
 	return h.bossHidden
 }
 
+func (h *moyuHandler) effectiveDesktopConfigLocked(cfg Config) Config {
+	if h.startupHideFloat {
+		cfg.ShowFloat = false
+	}
+	if h.startupHideTaskbar {
+		cfg.ShowTaskbar = false
+	}
+	return cfg
+}
+
+func (h *moyuHandler) isFloatActiveLocked() bool {
+	return h.cfg.ShowFloat && !h.startupHideFloat
+}
+
+func (h *moyuHandler) isTaskbarActiveLocked() bool {
+	return h.cfg.ShowTaskbar && !h.startupHideTaskbar
+}
+
+func (h *moyuHandler) hasStartupHiddenOverlayLocked() bool {
+	return (h.startupHideFloat && h.cfg.ShowFloat) || (h.startupHideTaskbar && h.cfg.ShowTaskbar)
+}
+
+func (h *moyuHandler) isFloatVisible() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.isFloatActiveLocked() && !h.bossHidden
+}
+
+func (h *moyuHandler) isTaskbarVisible() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.isTaskbarActiveLocked() && !h.bossHidden
+}
+
+func (h *moyuHandler) isFloatStartupHidden() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.startupHideFloat && h.cfg.ShowFloat
+}
+
+func (h *moyuHandler) isTaskbarStartupHidden() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.startupHideTaskbar && h.cfg.ShowTaskbar
+}
+
+func (h *moyuHandler) canBossKeyRestoreStartup() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return !h.bossHidden && h.hasStartupHiddenOverlayLocked() && !h.isFloatActiveLocked() && !h.isTaskbarActiveLocked()
+}
+
 func (h *moyuHandler) SetHost(host pluginsdk.Host) {
 	if host == nil {
 		return
@@ -247,7 +301,12 @@ func (h *moyuHandler) SetHost(host pluginsdk.Host) {
 	h.host = host
 	h.lang = lang
 	h.dataDir = hostCfg.DataDir
+	if hostCfg.OpenedAtLogin {
+		h.startupHideFloat = true
+		h.startupHideTaskbar = true
+	}
 	initGen := h.cfgGen
+	desktopCfg := h.effectiveDesktopConfigLocked(h.cfg)
 	h.mu.Unlock()
 
 	h.dashboard.SetDataDir(hostCfg.DataDir)
@@ -255,6 +314,9 @@ func (h *moyuHandler) SetHost(host pluginsdk.Host) {
 	h.games.SetDataDir(hostCfg.DataDir)
 	h.desktop.SetLang(lang)
 	h.desktop.SetDataDir(hostCfg.DataDir)
+	if hostCfg.OpenedAtLogin {
+		h.desktop.ApplyConfig(desktopCfg)
+	}
 
 	go h.reloadSettings(initGen)
 }
@@ -294,7 +356,10 @@ func (h *moyuHandler) SettingsChanged(_ context.Context) error {
 }
 
 func (h *moyuHandler) HasActivity(_ context.Context) (bool, error) {
-	return h.isBossHidden() || h.desktop.HasActivity() || h.views.hasSessions(), nil
+	h.mu.Lock()
+	keepAlive := h.bossHidden || h.hasStartupHiddenOverlayLocked()
+	h.mu.Unlock()
+	return keepAlive || h.desktop.HasActivity() || h.views.hasSessions(), nil
 }
 
 func (h *moyuHandler) OpenView(_ context.Context, req pluginsdk.ViewOpenRequest) (pluginsdk.ViewModel, error) {
@@ -362,9 +427,16 @@ func (h *moyuHandler) reloadSettings(expectedGen uint64) {
 		return
 	}
 	h.cfg = cfg
+	if !cfg.ShowFloat {
+		h.startupHideFloat = false
+	}
+	if !cfg.ShowTaskbar {
+		h.startupHideTaskbar = false
+	}
+	desktopCfg := h.effectiveDesktopConfigLocked(cfg)
 	lang := h.lang
 	h.mu.Unlock()
-	h.desktop.ApplyConfig(cfg)
+	h.desktop.ApplyConfig(desktopCfg)
 	h.refreshDesktopContent(time.Now(), h.dashboard.Snapshot(time.Now(), cfg, lang))
 	h.views.pushAll()
 }
@@ -374,9 +446,20 @@ func (h *moyuHandler) applyConfigUpdates(cfg Config, updates map[string]any, del
 	h.mu.Lock()
 	h.cfg = cfg
 	h.cfgGen++
+	if !cfg.ShowFloat {
+		h.startupHideFloat = false
+	} else if _, explicit := updates["showFloat"]; explicit {
+		h.startupHideFloat = false
+	}
+	if !cfg.ShowTaskbar {
+		h.startupHideTaskbar = false
+	} else if _, explicit := updates["showTaskbar"]; explicit {
+		h.startupHideTaskbar = false
+	}
+	desktopCfg := h.effectiveDesktopConfigLocked(cfg)
 	lang := h.lang
 	h.mu.Unlock()
-	h.desktop.ApplyConfig(cfg)
+	h.desktop.ApplyConfig(desktopCfg)
 	h.refreshDesktopContent(time.Now(), h.dashboard.Snapshot(time.Now(), cfg, lang))
 	if len(updates) > 0 {
 		h.enqueueSettingsSave(updates, delay)
@@ -435,15 +518,31 @@ func (h *moyuHandler) setSettingValue(key string, value any) {
 }
 
 func (h *moyuHandler) toggleBoolSetting(key string) bool {
-	cfg := h.getConfig()
+	h.mu.Lock()
+	cfg := h.cfg
 	var next bool
+	persist := true
 	switch key {
 	case "showFloat":
-		next = !cfg.ShowFloat
-		cfg.ShowFloat = next
+		if h.startupHideFloat && cfg.ShowFloat {
+			h.startupHideFloat = false
+			next = true
+			persist = false
+		} else {
+			h.startupHideFloat = false
+			next = !cfg.ShowFloat
+			cfg.ShowFloat = next
+		}
 	case "showTaskbar":
-		next = !cfg.ShowTaskbar
-		cfg.ShowTaskbar = next
+		if h.startupHideTaskbar && cfg.ShowTaskbar {
+			h.startupHideTaskbar = false
+			next = true
+			persist = false
+		} else {
+			h.startupHideTaskbar = false
+			next = !cfg.ShowTaskbar
+			cfg.ShowTaskbar = next
+		}
 	case "clickThrough":
 		next = !cfg.ClickThrough
 		cfg.ClickThrough = next
@@ -454,9 +553,15 @@ func (h *moyuHandler) toggleBoolSetting(key string) bool {
 		next = !cfg.ShowSalary
 		cfg.ShowSalary = next
 	default:
+		h.mu.Unlock()
 		return false
 	}
-	h.applyConfigUpdates(cfg, map[string]any{key: next}, 0)
+	h.mu.Unlock()
+	var updates map[string]any
+	if persist {
+		updates = map[string]any{key: next}
+	}
+	h.applyConfigUpdates(cfg, updates, 0)
 	h.views.pushAll()
 	return next
 }
@@ -754,7 +859,20 @@ func (h *moyuHandler) buildDesktopContent(_ time.Time, cfg Config, lang langCode
 //   - Restoring: restores desktop overlays, and if bossRestoreHub is enabled
 //     and hub was open before hiding, reopens it on its previous tab.
 func (h *moyuHandler) toggleBossKey(_ context.Context) bool {
+	hasHub := h.views.hasHubSessions()
 	h.mu.Lock()
+	if !h.bossHidden && h.hasStartupHiddenOverlayLocked() && !h.isFloatActiveLocked() && !h.isTaskbarActiveLocked() && !hasHub {
+		h.startupHideFloat = false
+		h.startupHideTaskbar = false
+		cfg := h.cfg
+		desktopCfg := h.effectiveDesktopConfigLocked(cfg)
+		lang := h.lang
+		h.mu.Unlock()
+		h.desktop.ApplyConfig(desktopCfg)
+		h.refreshDesktopContent(time.Now(), h.dashboard.Snapshot(time.Now(), cfg, lang))
+		h.views.pushAll()
+		return false
+	}
 	hiding := !h.bossHidden
 	h.bossHidden = hiding
 	cfg := h.cfg
@@ -848,15 +966,15 @@ func (h *moyuHandler) Query(ctx context.Context, q pluginsdk.Query) ([]pluginsdk
 	}
 
 	floatTitle := tr(lang, "显示桌面隐蔽浮窗条", "顯示桌面隱蔽浮窗條", "Show Stealth Floating Bar")
-	if cfg.ShowFloat {
+	if h.isFloatVisible() {
 		floatTitle = tr(lang, "隐藏桌面隐蔽浮窗条", "隱藏桌面隱蔽浮窗條", "Hide Stealth Floating Bar")
 	}
 	taskbarTitle := tr(lang, "显示任务栏摸鱼条", "顯示工作列摸魚條", "Show Taskbar Strip")
-	if cfg.ShowTaskbar {
+	if h.isTaskbarVisible() {
 		taskbarTitle = tr(lang, "隐藏任务栏摸鱼条", "隱藏工作列摸魚條", "Hide Taskbar Strip")
 	}
 	bossTitle := tr(lang, "老板键：一键隐身", "老闆鍵：一鍵隱身", "Boss Key: Hide All")
-	if bossHidden {
+	if bossHidden || (h.canBossKeyRestoreStartup() && !h.views.hasHubSessions()) {
 		bossTitle = tr(lang, "老板键：恢复摸鱼状态", "老闆鍵：恢復摸魚狀態", "Boss Key: Restore")
 	}
 

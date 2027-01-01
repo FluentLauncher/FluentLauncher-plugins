@@ -48,6 +48,17 @@ func (v *viewManager) hasSessions() bool {
 	return len(v.sessions) > 0
 }
 
+func (v *viewManager) hasHubSessions() bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for _, s := range v.sessions {
+		if s.viewID == viewIDHub {
+			return true
+		}
+	}
+	return false
+}
+
 func (v *viewManager) syncDesktopHasViewsLocked() {
 	if v.handler.desktop != nil {
 		v.handler.desktop.SetHasViews(len(v.sessions) > 0)
@@ -759,7 +770,7 @@ func (v *viewManager) buildModel(sess *viewSession, cfg Config, snap DashboardSn
 	tab := normalizeHubTab(sess.activeTab)
 
 	floatLabel := tr(lang, "显示浮窗", "顯示浮窗", "Show Bar")
-	if cfg.ShowFloat {
+	if v.handler.isFloatVisible() {
 		floatLabel = tr(lang, "隐藏浮窗", "隱藏浮窗", "Hide Bar")
 	}
 

@@ -33,12 +33,13 @@ type HostService struct {
 	Version int    `json:"version"`
 }
 type HostConfiguration struct {
-	APIVersion  int           `json:"apiVersion"`
-	HostVersion string        `json:"hostVersion"`
-	Locale      string        `json:"locale"`
-	DataDir     string        `json:"dataDir"`
-	CacheDir    string        `json:"cacheDir"`
-	Services    []HostService `json:"services"`
+	APIVersion    int           `json:"apiVersion"`
+	HostVersion   string        `json:"hostVersion"`
+	Locale        string        `json:"locale"`
+	DataDir       string        `json:"dataDir"`
+	CacheDir      string        `json:"cacheDir"`
+	OpenedAtLogin bool          `json:"openedAtLogin,omitempty"`
+	Services      []HostService `json:"services"`
 }
 
 type RPCError = rpc.Error

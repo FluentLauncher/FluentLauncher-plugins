@@ -334,6 +334,59 @@ func newDimmedBitmap(img *image.RGBA) (*bitmap, error) {
 	return &bitmap{handle: hBmp, width: w, height: h, bits: bits}, nil
 }
 
+func (b *bitmap) surface() *pixelSurface {
+	if b == nil || b.bits == nil || b.width <= 0 || b.height <= 0 {
+		return nil
+	}
+	return &pixelSurface{
+		pix:    unsafe.Slice((*byte)(b.bits), b.width*b.height*4),
+		stride: b.width * 4,
+		bounds: image.Rect(0, 0, b.width, b.height),
+		bgra:   true,
+	}
+}
+
+func (b *bitmap) bgraBytes() []byte {
+	if b == nil || b.bits == nil || b.width <= 0 || b.height <= 0 {
+		return nil
+	}
+	return unsafe.Slice((*byte)(b.bits), b.width*b.height*4)
+}
+
+// blendOverlayDC rasterizes premultiplied anti-aliased pixels into a compact
+// local DIB and composites them onto any GDI DC via GdiAlphaBlend.
+func blendOverlayDC(dc uintptr, r image.Rectangle, draw func(*pixelSurface)) bool {
+	if dc == 0 || r.Empty() {
+		return true
+	}
+	w, h := r.Dx(), r.Dy()
+	header := bitmapHeader{Size: 40, Width: int32(w), Height: -int32(h), Planes: 1, Bits: 32}
+	var bits unsafe.Pointer
+	hBmp := call(gdi32, "CreateDIBSection", dc, ptr(&header), 0, ptr(&bits), 0, 0)
+	if hBmp == 0 || bits == nil {
+		return false
+	}
+	defer call(gdi32, "DeleteObject", hBmp)
+	pix := unsafe.Slice((*byte)(bits), w*h*4)
+	surf := &pixelSurface{
+		pix:    pix,
+		stride: w * 4,
+		bounds: image.Rect(0, 0, w, h),
+		bgra:   true,
+		premul: true,
+	}
+	draw(surf)
+	mem := call(gdi32, "CreateCompatibleDC", dc)
+	if mem == 0 {
+		return false
+	}
+	old := call(gdi32, "SelectObject", mem, hBmp)
+	defer func() { call(gdi32, "SelectObject", mem, old); call(gdi32, "DeleteDC", mem) }()
+	// BLENDFUNCTION{BlendOp: AC_SRC_OVER(0), BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA(1)}
+	const blendFunc = uintptr(0x01ff0000)
+	return call(gdi32, "GdiAlphaBlend", dc, coord(r.Min.X), coord(r.Min.Y), w, h, mem, 0, 0, w, h, blendFunc) != 0
+}
+
 func (b *bitmap) pixels() (*image.RGBA, error) {
 	call(gdi32, "GdiFlush")
 	img := image.NewRGBA(image.Rect(0, 0, b.width, b.height))

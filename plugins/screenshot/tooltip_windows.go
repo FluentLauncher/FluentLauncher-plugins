@@ -25,6 +25,10 @@ func toolbarHintBounds(button image.Rectangle, textSize image.Point, bounds imag
 // Measure and draw with the same font and explicit window DPI, including when
 // the target is a memory DC with no WindowFromDC association.
 func paintToolbarHint(dc uintptr, value string, button, bounds image.Rectangle, scale float64, theme pluginsdk.Theme) image.Rectangle {
+	return paintToolbarHintOn(dc, nil, bounds, value, button, bounds, scale, theme)
+}
+
+func paintToolbarHintOn(dc uintptr, surf *pixelSurface, clip image.Rectangle, value string, button, bounds image.Rectangle, scale float64, theme pluginsdk.Theme) image.Rectangle {
 	metrics := nonclientMetrics{Size: uint32(unsafe.Sizeof(nonclientMetrics{}))}
 	call(user32, "SystemParametersInfoForDpi", 0x29, metrics.Size, ptr(&metrics), 0, px(96, scale))
 	metrics.MessageFont.Height = -int32(px(11, scale))
@@ -44,7 +48,7 @@ func paintToolbarHint(dc uintptr, value string, button, bounds image.Rectangle, 
 	var extent point
 	call(gdi32, "GetTextExtentPoint32W", dc, ptr(&valueUTF16[0]), len(valueUTF16)-1, ptr(&extent))
 	r := toolbarHintBounds(button, image.Pt(int(extent.X), int(extent.Y)), bounds, scale)
-	roundPanel(dc, r, px(4, scale), theme.Inverse, theme.Inverse)
+	roundPanelOn(dc, surf, clip, r, px(4, scale), theme.Inverse, theme.Inverse)
 	call(gdi32, "SetBkMode", dc, 1)
 	call(gdi32, "SetTextColor", dc, rgbRef(theme.InverseText))
 	wr := winRect(r)

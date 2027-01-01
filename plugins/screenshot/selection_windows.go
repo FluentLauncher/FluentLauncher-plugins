@@ -773,7 +773,7 @@ func (s *selectionWindow) draw(dc uintptr) {
 			hint = fmt.Sprintf(cp.SnapHintFmt, snap.Dx(), snap.Dy())
 		}
 		r := image.Rect(16, 16, min(s.image.Rect.Dx()-16, 650), 52)
-		roundPanel(dc, r, px(int(s.d.theme.Radius), uiScale(s.hwnd)), s.d.theme.Background, s.d.theme.Border)
+		roundPanelOn(dc, surf, clip, r, px(int(s.d.theme.Radius), uiScale(s.hwnd)), s.d.theme.Background, s.d.theme.Border)
 		text(dc, hint, r, rgbRef(s.d.theme.Text))
 	}
 	if !s.busy && (s.eyedropper || (s.tool == "" && s.toolbarHover < 0 && (s.dragMode != 0 || s.selected.Empty() || s.hitTest(s.cursor) > 2))) {
@@ -796,7 +796,7 @@ func (s *selectionWindow) draw(dc uintptr) {
 	if s.busy {
 		cp := getShotUICopy(s.d.currentSettingsLang())
 		r := image.Rect(16, 60, min(s.image.Rect.Dx(), 400), 96)
-		roundPanel(dc, r, px(int(s.d.theme.Radius), uiScale(s.hwnd)), s.d.theme.Background, s.d.theme.Border)
+		roundPanelOn(dc, surf, clip, r, px(int(s.d.theme.Radius), uiScale(s.hwnd)), s.d.theme.Background, s.d.theme.Border)
 		text(dc, cp.Processing, r, rgbRef(s.d.theme.Text))
 	}
 }

@@ -152,7 +152,7 @@ func (s *scrollWindow) paint() {
 	var ps paintStruct
 	call(user32, "BeginPaint", s.hwnd, ptr(&ps))
 	call(user32, "EndPaint", s.hwnd, ptr(&ps))
-	err := s.paintBuffer.render(s.hwnd, s.bounds.Size(), s.draw)
+	err := s.paintBuffer.render(s.hwnd, s.bounds.Size(), s.drawBaseDC)
 	if err != nil {
 		log.Print(err)
 		return
@@ -187,55 +187,44 @@ func (s *scrollWindow) layeredImage() (*image.RGBA, error) {
 			}
 		}
 	}
+	surf := &pixelSurface{pix: img.Pix, stride: img.Stride, bounds: img.Rect, premul: true}
+	s.drawControls(surf, img.Rect)
 	return img, nil
 }
 
 func (s *scrollWindow) draw(dc uintptr) {
+	var surf *pixelSurface
+	if dc == s.paintBuffer.dc {
+		surf = s.paintBuffer.surface()
+	}
+	s.drawBase(dc, surf)
+	if surf != nil {
+		call(gdi32, "GdiFlush")
+		s.drawControls(surf, surf.bounds)
+		return
+	}
+	bounds := image.Rect(0, 0, s.bounds.Dx(), s.bounds.Dy())
+	_ = blendOverlayDC(dc, bounds, func(overlay *pixelSurface) {
+		s.drawControls(overlay, bounds)
+	})
+}
+
+func (s *scrollWindow) drawBaseDC(dc uintptr) {
+	var surf *pixelSurface
+	if dc == s.paintBuffer.dc {
+		surf = s.paintBuffer.surface()
+	}
+	s.drawBase(dc, surf)
+}
+
+func (s *scrollWindow) drawBase(dc uintptr, surf *pixelSurface) {
 	t, scale := s.d.theme, uiScale(s.hwnd)
 	r := image.Rect(0, 0, s.bounds.Dx(), s.bounds.Dy())
 	fill(dc, r, rgbRef(t.Background))
 	bar := s.toolbar()
-	surfacePanel(dc, bar, px(int(t.Radius), scale), t)
+	surfacePanelOn(dc, surf, r, bar, px(int(t.Radius), scale), t)
 	s.opaqueButtons = nil
-	icons, primary := []string{"pause", "check", "close"}, 1
-	if s.preview {
-		icons, primary = []string{"copy", "save", "pin", "start", "close"}, 0
-	}
 	buttons := s.buttons()
-	for i, r := range buttons {
-		action := s.buttonActions()[i]
-		disabled := s.busy || (!s.preview && s.finishRequested.Load() && action != 2)
-		bg, fg := t.Background, t.Text
-		switch {
-		case disabled:
-			fg = t.TextMuted
-		case action == primary:
-			bg, fg = t.Accent, t.AccentText
-		case i == s.hover:
-			bg = t.SurfaceHover
-			if action == s.closeAction() {
-				fg = t.Danger
-			}
-		}
-		if bg != t.Background {
-			roundPanel(dc, r, px(4, scale), bg, bg)
-			s.opaqueButtons = append(s.opaqueButtons, opaqueSurface{r, px(4, scale)})
-		}
-		size := px(18, scale)
-		x, y := (r.Min.X+r.Max.X-size)/2, (r.Min.Y+r.Max.Y-size)/2
-		iconName := icons[action]
-		if !s.preview && action == 0 && s.paused.Load() {
-			iconName = "start"
-		}
-		icon(dc, iconName, image.Rect(x, y, x+size, y+size), fg)
-		if call(user32, "GetFocus") == s.hwnd && i == s.focus {
-			focusColor := t.Accent
-			if action == primary && !disabled {
-				focusColor = t.AccentText
-			}
-			frame(dc, r.Inset(px(2, scale)), focusColor, 2)
-		}
-	}
 	if n := len(buttons); s.preview {
 		x := (buttons[n-2].Max.X + buttons[n-1].Min.X) / 2
 		line(dc, image.Pt(x, bar.Min.Y+px(10, scale)), image.Pt(x, bar.Max.Y-px(10, scale)), t.Border, 1)
@@ -278,10 +267,56 @@ func (s *scrollWindow) draw(dc uintptr) {
 	dest := s.imageDestination()
 	s.bitmap.draw(dc, dest, image.Rect(0, s.offset, s.result.Rect.Dx(), s.offset+rows))
 	frame(dc, s.imageFrame(), t.Border, 1)
-	track, thumb := s.scrollbar()
-	if rows < s.result.Rect.Dy() {
-		roundPanel(dc, track, px(3, scale), t.Surface, t.Surface)
-		roundPanel(dc, thumb, px(3, scale), t.Accent, t.Accent)
+}
+
+func (s *scrollWindow) drawControls(surf *pixelSurface, clip image.Rectangle) {
+	if surf == nil {
+		return
+	}
+	t, scale := s.d.theme, uiScale(s.hwnd)
+	icons, primary := []string{"pause", "check", "close"}, 1
+	if s.preview {
+		icons, primary = []string{"copy", "save", "pin", "start", "close"}, 0
+	}
+	buttons := s.buttons()
+	focused := call(user32, "GetFocus") == s.hwnd
+	for i, r := range buttons {
+		action := s.buttonActions()[i]
+		disabled := s.busy || (!s.preview && s.finishRequested.Load() && action != 2)
+		bg, fg := t.Background, t.Text
+		switch {
+		case disabled:
+			fg = t.TextMuted
+		case action == primary:
+			bg, fg = t.Accent, t.AccentText
+		case i == s.hover:
+			bg = t.SurfaceHover
+			if action == s.closeAction() {
+				fg = t.Danger
+			}
+		}
+		if bg != t.Background {
+			drawAARoundPanel(surf, clip, r, float64(px(4, scale)), bg, bg)
+		}
+		size := px(18, scale)
+		x, y := (r.Min.X+r.Max.X-size)/2, (r.Min.Y+r.Max.Y-size)/2
+		iconName := icons[action]
+		if !s.preview && action == 0 && s.paused.Load() {
+			iconName = "start"
+		}
+		drawIcon(surf, clip, iconName, image.Rect(x, y, x+size, y+size), fg)
+		if focused && i == s.focus {
+			focusColor := t.Accent
+			if action == primary && !disabled {
+				focusColor = t.AccentText
+			}
+			drawAARectFrame(surf, clip, r.Inset(px(2, scale)), 2, focusColor)
+		}
+	}
+	if s.preview && s.result != nil && s.visibleRows() < s.result.Rect.Dy() {
+		track, thumb := s.scrollbar()
+		drawAARoundPanel(surf, clip, track, float64(px(3, scale)), t.Surface, t.Surface)
+		drawAARoundPanel(surf, clip, thumb, float64(px(3, scale)), t.Accent, t.Accent)
 	}
 }
 

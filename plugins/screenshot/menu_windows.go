@@ -243,15 +243,23 @@ func (p *popupWindow) paint() {
 }
 
 func (p *popupWindow) draw(dc uintptr) {
+	p.drawBase(dc, nil)
+	r := image.Rect(0, 0, p.bounds.Dx(), p.bounds.Dy())
+	_ = blendOverlayDC(dc, r, func(overlay *pixelSurface) {
+		p.drawIcons(overlay, r)
+	})
+}
+
+func (p *popupWindow) drawBase(dc uintptr, surf *pixelSurface) {
 	t := p.d.theme
 	r := image.Rect(0, 0, p.bounds.Dx(), p.bounds.Dy())
 	fill(dc, r, rgbRef(t.Background))
-	surfacePanel(dc, r, px(int(max(0, t.Radius)), p.scale), t)
+	surfacePanelOn(dc, surf, r, r, px(int(max(0, t.Radius)), p.scale), t)
 	for i, it := range p.items {
-		r := p.rows[i]
+		row := p.rows[i]
 		if it.Label == "" {
-			y := (r.Min.Y + r.Max.Y) / 2
-			line(dc, image.Pt(r.Min.X+px(6, p.scale), y), image.Pt(r.Max.X-px(6, p.scale), y), t.Border, 1)
+			y := (row.Min.Y + row.Max.Y) / 2
+			line(dc, image.Pt(row.Min.X+px(6, p.scale), y), image.Pt(row.Max.X-px(6, p.scale), y), t.Border, 1)
 			continue
 		}
 		color := t.Text
@@ -261,24 +269,43 @@ func (p *popupWindow) draw(dc uintptr) {
 			color = t.Danger
 		}
 		if i == p.hover && !it.Disabled {
-			roundPanel(dc, r, px(4, p.scale), t.SurfaceHover, t.SurfaceHover)
+			roundPanelOn(dc, surf, r, row, px(4, p.scale), t.SurfaceHover, t.SurfaceHover)
 		}
-		size := px(17, p.scale)
-		cy := (r.Min.Y + r.Max.Y - size) / 2
-		ir := image.Rect(r.Min.X+px(7, p.scale), cy, r.Min.X+px(7, p.scale)+size, cy+size)
-		if it.Checked {
-			roundPanel(dc, ir, px(3, p.scale), t.Accent, t.Accent)
-			icon(dc, "check", ir.Inset(px(2, p.scale)), t.AccentText)
-		} else {
-			icon(dc, it.Icon, ir, color)
-		}
-		label := image.Rect(r.Min.X+px(34, p.scale), r.Min.Y, r.Max.X-px(22, p.scale), r.Max.Y)
+		label := image.Rect(row.Min.X+px(34, p.scale), row.Min.Y, row.Max.X-px(22, p.scale), row.Max.Y)
 		textAligned(dc, it.Label, label, rgbRef(color), false)
 		if it.Hint != "" {
 			textAligned(dc, it.Hint, label, rgbRef(t.TextMuted), true)
 		}
+	}
+}
+
+func (p *popupWindow) drawIcons(surf *pixelSurface, clip image.Rectangle) {
+	if surf == nil {
+		return
+	}
+	t := p.d.theme
+	for i, it := range p.items {
+		row := p.rows[i]
+		if it.Label == "" {
+			continue
+		}
+		color := t.Text
+		if it.Disabled {
+			color = t.TextMuted
+		} else if it.Danger {
+			color = t.Danger
+		}
+		size := px(17, p.scale)
+		cy := (row.Min.Y + row.Max.Y - size) / 2
+		ir := image.Rect(row.Min.X+px(7, p.scale), cy, row.Min.X+px(7, p.scale)+size, cy+size)
+		if it.Checked {
+			drawAARoundPanel(surf, clip, ir, float64(px(3, p.scale)), t.Accent, t.Accent)
+			drawIcon(surf, clip, "check", ir.Inset(px(2, p.scale)), t.AccentText)
+		} else {
+			drawIcon(surf, clip, it.Icon, ir, color)
+		}
 		if len(it.Children) > 0 {
-			icon(dc, "right", image.Rect(r.Max.X-px(19, p.scale), cy, r.Max.X-px(3, p.scale), cy+size), color)
+			drawIcon(surf, clip, "right", image.Rect(row.Max.X-px(19, p.scale), cy, row.Max.X-px(3, p.scale), cy+size), color)
 		}
 	}
 }

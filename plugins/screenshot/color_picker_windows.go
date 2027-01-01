@@ -105,10 +105,10 @@ func (s *selectionWindow) paintColorPicker(dc uintptr, surf *pixelSurface) {
 	t := s.d.theme
 	scale := uiScale(s.hwnd)
 	l := s.colorPickerLayout()
-	roundPanel(dc, l.panel, px(int(t.Radius), scale), t.Background, t.Border)
+	clip := l.panel.Intersect(s.paintBuffer.clipRect())
+	roundPanelOn(dc, surf, clip, l.panel, px(int(t.Radius), scale), t.Background, t.Border)
 	if surf != nil {
 		call(gdi32, "GdiFlush")
-		clip := l.panel.Intersect(s.paintBuffer.clipRect())
 		drawSVSquare(surf, clip, l.sv, s.pickerHue)
 		drawAARectFrame(surf, clip, l.sv.Inset(-1), 1, t.Border)
 		// Crisp dual-contrast SV reticle.
@@ -158,18 +158,18 @@ func (s *selectionWindow) paintColorPicker(dc uintptr, surf *pixelSurface) {
 		if s.cursor.In(l.hexBox) {
 			hexBg = t.SurfaceHover
 		}
-		roundPanel(dc, l.hexBox, px(4, scale), hexBg, t.Border)
+		roundPanelOn(dc, surf, clip, l.hexBox, px(4, scale), hexBg, t.Border)
 		text(dc, formatHexColor(s.ink), l.hexBox, rgbRef(t.Text))
 	}
 	eyeBg := t.Surface
 	if s.cursor.In(l.eyedropper) {
 		eyeBg = t.SurfaceHover
 	}
-	roundPanel(dc, l.eyedropper, px(4, scale), eyeBg, t.Border)
+	roundPanelOn(dc, surf, clip, l.eyedropper, px(4, scale), eyeBg, t.Border)
 	iconSize := px(14, scale)
 	ix := l.eyedropper.Min.X + px(6, scale)
 	iy := (l.eyedropper.Min.Y + l.eyedropper.Max.Y - iconSize) / 2
-	icon(dc, "eyedropper", image.Rect(ix, iy, ix+iconSize, iy+iconSize), t.Text)
+	iconOn(dc, surf, clip, "eyedropper", image.Rect(ix, iy, ix+iconSize, iy+iconSize), t.Text)
 	textAligned(dc, "取色", image.Rect(ix+iconSize+px(4, scale), l.eyedropper.Min.Y, l.eyedropper.Max.X-px(4, scale), l.eyedropper.Max.Y), rgbRef(t.Text), false)
 }
 

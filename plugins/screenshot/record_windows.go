@@ -435,7 +435,7 @@ func (w *recordWindow) paint() {
 // layeredImage is the presented frame: a translucent bar, an opaque hint
 // and nothing else.
 func (w *recordWindow) layeredImage() (*image.RGBA, error) {
-	if err := w.paintBuffer.render(w.hwnd, w.bounds.Size(), w.draw); err != nil {
+	if err := w.paintBuffer.render(w.hwnd, w.bounds.Size(), w.drawBaseDC); err != nil {
 		return nil, err
 	}
 	img, err := w.paintBuffer.pixels()
@@ -444,16 +444,30 @@ func (w *recordWindow) layeredImage() (*image.RGBA, error) {
 	}
 	t, scale, bar := w.d.theme, uiScale(w.hwnd), w.barLocal()
 	surfaceAlpha(img, t, bar, px(int(t.Radius), scale), materialAlpha(t, w.material), w.opaqueButtons)
+	hintRad := float64(px(4, scale))
+	hx0, hy0 := float64(w.hint.Min.X), float64(w.hint.Min.Y)
+	hx1, hy1 := float64(w.hint.Max.X), float64(w.hint.Max.Y)
 	for y := 0; y < img.Rect.Dy(); y++ {
 		if y >= bar.Min.Y && y < bar.Max.Y {
 			continue
 		}
+		py := float64(y) + 0.5
 		for x := 0; x < img.Rect.Dx(); x++ {
-			if !inRound(image.Pt(x, y), w.hint, px(4, scale)) {
+			if w.hint.Empty() || !image.Pt(x, y).In(w.hint) {
 				img.SetRGBA(x, y, color.RGBA{})
+				continue
+			}
+			cov := coverageFromDist(roundRectSignedDist(float64(x)+0.5, py, hx0, hy0, hx1, hy1, hintRad))
+			if cov == 0 {
+				img.SetRGBA(x, y, color.RGBA{})
+			} else if cov < 255 {
+				c := img.RGBAAt(x, y)
+				img.SetRGBA(x, y, color.RGBA{uint8(uint32(c.R) * uint32(cov) / 255), uint8(uint32(c.G) * uint32(cov) / 255), uint8(uint32(c.B) * uint32(cov) / 255), cov})
 			}
 		}
 	}
+	surf := &pixelSurface{pix: img.Pix, stride: img.Stride, bounds: img.Rect, premul: true}
+	w.drawIconControls(surf, img.Rect)
 	return img, nil
 }
 
@@ -477,10 +491,56 @@ func (w *recordWindow) updateShape() {
 }
 
 func (w *recordWindow) draw(dc uintptr) {
+	var surf *pixelSurface
+	if dc == w.paintBuffer.dc {
+		surf = w.paintBuffer.surface()
+	}
+	w.drawBase(dc, surf)
+	if surf != nil {
+		call(gdi32, "GdiFlush")
+		w.drawIconControls(surf, surf.bounds)
+		return
+	}
+	window := image.Rectangle{Max: w.bounds.Size()}
+	_ = blendOverlayDC(dc, window, func(overlay *pixelSurface) {
+		w.drawIconControls(overlay, window)
+	})
+}
+
+func (w *recordWindow) drawBaseDC(dc uintptr) {
+	var surf *pixelSurface
+	if dc == w.paintBuffer.dc {
+		surf = w.paintBuffer.surface()
+	}
+	w.drawBase(dc, surf)
+}
+
+func (w *recordWindow) itemStyle(i int, it recordItem) (bg, fg uint32) {
+	t := w.d.theme
+	disabled := it.disabled || (w.busy && it.id != "")
+	bg, fg = t.Background, t.Text
+	switch {
+	case disabled:
+		fg = t.TextMuted
+	case it.primary, it.active:
+		bg, fg = t.Accent, t.AccentText
+	case it.danger:
+		fg = t.Danger
+	}
+	if i == w.hover && it.id != "" && !disabled && !it.primary && !it.active {
+		bg = t.SurfaceHover
+		if it.id == "cancel" {
+			fg = t.Danger
+		}
+	}
+	return bg, fg
+}
+
+func (w *recordWindow) drawBase(dc uintptr, surf *pixelSurface) {
 	t, scale := w.d.theme, uiScale(w.hwnd)
 	window := image.Rectangle{Max: w.bounds.Size()}
 	fill(dc, window, rgbRef(t.Background))
-	surfacePanel(dc, w.barLocal(), px(int(t.Radius), scale), t)
+	surfacePanelOn(dc, surf, window, w.barLocal(), px(int(t.Radius), scale), t)
 	w.opaqueButtons = nil
 	items, bounds := w.items(), w.itemBounds()
 	focused := call(user32, "GetFocus") == w.hwnd
@@ -501,33 +561,15 @@ func (w *recordWindow) draw(dc uintptr) {
 			line(dc, image.Pt(x, r.Min.Y+px(6, scale)), image.Pt(x, r.Max.Y-px(6, scale)), t.Border, 1)
 			continue
 		}
-		disabled := it.disabled || (w.busy && it.id != "")
-		bg, fg := t.Background, t.Text
-		switch {
-		case disabled:
-			fg = t.TextMuted
-		case it.primary, it.active:
-			bg, fg = t.Accent, t.AccentText
-		case it.danger:
-			fg = t.Danger
+		if it.label == "" {
+			continue
 		}
-		if i == w.hover && it.id != "" && !disabled && !it.primary && !it.active {
-			bg = t.SurfaceHover
-			if it.id == "cancel" {
-				fg = t.Danger
-			}
-		}
+		bg, fg := w.itemStyle(i, it)
 		if bg != t.Background {
-			roundPanel(dc, r, px(4, scale), bg, bg)
+			roundPanelOn(dc, surf, window, r, px(4, scale), bg, bg)
 			w.opaqueButtons = append(w.opaqueButtons, opaqueSurface{r, px(4, scale)})
 		}
-		if it.label != "" {
-			text(dc, it.label, r, rgbRef(fg))
-		} else {
-			size := px(18, scale)
-			x, y := (r.Min.X+r.Max.X-size)/2, (r.Min.Y+r.Max.Y-size)/2
-			icon(dc, it.icon, image.Rect(x, y, x+size, y+size), fg)
-		}
+		text(dc, it.label, r, rgbRef(fg))
 		if focused && i == w.focus && (w.keyboard || w.state != recordRunning) {
 			focusColor := t.Accent
 			if it.primary {
@@ -543,7 +585,36 @@ func (w *recordWindow) draw(dc uintptr) {
 	w.hint = image.Rectangle{}
 	// Without capture exclusion a hint could be burnt into the recording.
 	if hint >= 0 && hint < len(items) && items[hint].hint != "" && w.dragMode == 0 && w.excluded {
-		w.hint = paintToolbarHint(dc, items[hint].hint, bounds[hint], window, scale, t)
+		w.hint = paintToolbarHintOn(dc, surf, window, items[hint].hint, bounds[hint], window, scale, t)
+	}
+}
+
+func (w *recordWindow) drawIconControls(surf *pixelSurface, clip image.Rectangle) {
+	if surf == nil {
+		return
+	}
+	t, scale := w.d.theme, uiScale(w.hwnd)
+	items, bounds := w.items(), w.itemBounds()
+	focused := call(user32, "GetFocus") == w.hwnd
+	for i, r := range bounds {
+		it := items[i]
+		if it.id == "grip" || it.icon == "sep" || it.label != "" {
+			continue
+		}
+		bg, fg := w.itemStyle(i, it)
+		if bg != t.Background {
+			drawAARoundPanel(surf, clip, r, float64(px(4, scale)), bg, bg)
+		}
+		size := px(18, scale)
+		x, y := (r.Min.X+r.Max.X-size)/2, (r.Min.Y+r.Max.Y-size)/2
+		drawIcon(surf, clip, it.icon, image.Rect(x, y, x+size, y+size), fg)
+		if focused && i == w.focus && (w.keyboard || w.state != recordRunning) {
+			focusColor := t.Accent
+			if it.primary {
+				focusColor = t.AccentText
+			}
+			drawAARectFrame(surf, clip, r.Inset(px(2, scale)), 2, focusColor)
+		}
 	}
 }
 

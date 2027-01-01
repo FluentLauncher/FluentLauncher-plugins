@@ -80,7 +80,7 @@ func (p *popupWindow) layeredSurface() (*bitmap, error) {
 	}
 	dc := call(gdi32, "CreateCompatibleDC", 0)
 	old := call(gdi32, "SelectObject", dc, b.handle)
-	p.draw(dc)
+	p.drawBase(dc, b.surface())
 	img, err := b.pixels()
 	call(gdi32, "SelectObject", dc, old)
 	call(gdi32, "DeleteDC", dc)
@@ -94,14 +94,9 @@ func (p *popupWindow) layeredSurface() (*bitmap, error) {
 		if i == p.hover && !it.Disabled {
 			opaque = append(opaque, opaqueSurface{p.rows[i], px(4, p.scale)})
 		}
-		if it.Checked {
-			r := p.rows[i]
-			size := px(17, p.scale)
-			y := (r.Min.Y + r.Max.Y - size) / 2
-			opaque = append(opaque, opaqueSurface{image.Rect(r.Min.X+px(7, p.scale), y, r.Min.X+px(7, p.scale)+size, y+size), px(3, p.scale)})
-		}
 	}
 	surfaceAlpha(img, t, img.Bounds(), px(int(t.Radius), p.scale), materialAlpha(t, p.material), opaque)
+	p.drawIcons(&pixelSurface{pix: img.Pix, stride: img.Stride, bounds: img.Rect, premul: true}, img.Bounds())
 	return newBitmap(img)
 }
 
@@ -117,6 +112,10 @@ func (p *popupWindow) paintLayered() {
 // Selection already freezes the desktop. Its toolbar composites against that
 // same snapshot, so no live window can leak into an otherwise frozen capture.
 func (s *selectionWindow) paintFrozenPanel(dc uintptr, bar image.Rectangle) {
+	s.paintFrozenPanelOn(dc, nil, bar, bar)
+}
+
+func (s *selectionWindow) paintFrozenPanelOn(dc uintptr, surf *pixelSurface, clip, bar image.Rectangle) {
 	t := s.d.theme
 	if s.panelCache == nil || s.panelBounds != bar {
 		s.panelCache.close()
@@ -145,16 +144,28 @@ func (s *selectionWindow) paintFrozenPanel(dc uintptr, bar image.Rectangle) {
 		}
 		s.panelCache, _ = newBitmap(img)
 	}
+	radius := px(int(t.Radius), uiScale(s.hwnd))
 	if s.panelCache != nil {
+		bgra := s.panelCache.bgraBytes()
+		if surf != nil && len(bgra) > 0 {
+			call(gdi32, "GdiFlush")
+			blitAARoundBGRA(surf, clip, bar, float64(radius), bgra, s.panelCache.width, s.panelCache.height)
+			return
+		}
+		local := image.Rect(0, 0, bar.Dx(), bar.Dy())
+		if len(bgra) > 0 && blendOverlayDC(dc, bar, func(overlay *pixelSurface) {
+			blitAARoundBGRA(overlay, local, local, float64(radius), bgra, s.panelCache.width, s.panelCache.height)
+		}) {
+			return
+		}
 		call(gdi32, "SaveDC", dc)
-		radius := px(int(t.Radius), uiScale(s.hwnd))
 		rgn := call(gdi32, "CreateRoundRectRgn", coord(bar.Min.X), coord(bar.Min.Y), coord(bar.Max.X), coord(bar.Max.Y), radius*2, radius*2)
 		call(gdi32, "ExtSelectClipRgn", dc, rgn, 1)
 		s.panelCache.draw(dc, bar, image.Rect(0, 0, bar.Dx(), bar.Dy()))
 		call(gdi32, "DeleteObject", rgn)
 		call(gdi32, "RestoreDC", dc, coord(-1))
 	} else {
-		roundPanel(dc, bar, px(int(t.Radius), uiScale(s.hwnd)), t.Background, t.Border)
+		roundPanelOn(dc, surf, clip, bar, radius, t.Background, t.Border)
 	}
 }
 

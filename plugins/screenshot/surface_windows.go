@@ -26,6 +26,25 @@ func surfaceColor(t pluginsdk.Theme, y, height int) uint32 {
 }
 
 func surfacePanel(dc uintptr, r image.Rectangle, radius int, t pluginsdk.Theme) {
+	surfacePanelOn(dc, nil, r, r, radius, t)
+}
+
+func surfacePanelOn(dc uintptr, surf *pixelSurface, clip, r image.Rectangle, radius int, t pluginsdk.Theme) {
+	if r.Empty() {
+		return
+	}
+	bgAt := func(y int) uint32 { return surfaceColor(t, y, r.Dy()) }
+	if surf != nil {
+		call(gdi32, "GdiFlush")
+		drawAARoundGradientPanel(surf, clip, r, float64(radius), bgAt, t.Border, false)
+		return
+	}
+	local := image.Rect(0, 0, r.Dx(), r.Dy())
+	if blendOverlayDC(dc, r, func(s *pixelSurface) {
+		drawAARoundGradientPanel(s, local, local, float64(radius), bgAt, t.Border, false)
+	}) {
+		return
+	}
 	if t.GradientEnd == nil || t.Backdrop == "mica" {
 		roundPanel(dc, r, radius, t.Background, t.Border)
 		return
@@ -75,12 +94,16 @@ func inRound(p image.Point, r image.Rectangle, radius int) bool {
 }
 
 func surfaceAlpha(img *image.RGBA, t pluginsdk.Theme, plate image.Rectangle, radius int, alpha uint8, opaque []opaqueSurface) {
-	radius = min(radius, min(plate.Dx(), plate.Dy())/2)
+	rad := float64(min(max(0, radius), min(plate.Dx(), plate.Dy())/2))
+	x0, y0 := float64(plate.Min.X), float64(plate.Min.Y)
+	x1, y1 := float64(plate.Max.X), float64(plate.Max.Y)
 	for y := plate.Min.Y; y < plate.Max.Y; y++ {
+		py := float64(y) + 0.5
+		bg := surfaceColor(t, y-plate.Min.Y, plate.Dy())
 		for x := plate.Min.X; x < plate.Max.X; x++ {
 			c := img.RGBAAt(x, y)
 			a := uint8(255)
-			if uint32(c.R)<<16|uint32(c.G)<<8|uint32(c.B) == surfaceColor(t, y-plate.Min.Y, plate.Dy()) {
+			if uint32(c.R)<<16|uint32(c.G)<<8|uint32(c.B) == bg {
 				a = alpha
 				for _, s := range opaque {
 					if inRound(image.Pt(x, y), s.bounds, s.radius) {
@@ -89,9 +112,13 @@ func surfaceAlpha(img *image.RGBA, t pluginsdk.Theme, plate image.Rectangle, rad
 					}
 				}
 			}
-			dx, dy := max(radius-(x-plate.Min.X), 0, x-(plate.Max.X-radius-1)), max(radius-(y-plate.Min.Y), 0, y-(plate.Max.Y-radius-1))
-			if dx*dx+dy*dy > radius*radius {
-				a = 0
+			if rad > 0 {
+				cov := coverageFromDist(roundRectSignedDist(float64(x)+0.5, py, x0, y0, x1, y1, rad))
+				if cov == 0 {
+					a = 0
+				} else if cov < 255 {
+					a = uint8((uint32(a)*uint32(cov) + 127) / 255)
+				}
 			}
 			img.SetRGBA(x, y, color.RGBA{uint8(uint32(c.R) * uint32(a) / 255), uint8(uint32(c.G) * uint32(a) / 255), uint8(uint32(c.B) * uint32(a) / 255), a})
 		}

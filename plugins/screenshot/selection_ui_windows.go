@@ -119,13 +119,21 @@ func (s *selectionWindow) secondaryOptionHit(p image.Point) int {
 }
 
 func (s *selectionWindow) paintToolbar(dc uintptr) {
-	s.paintToolbarOn(dc, s.paintBuffer.surface())
+	var surf *pixelSurface
+	if dc == s.paintBuffer.dc {
+		surf = s.paintBuffer.surface()
+	}
+	s.paintToolbarOn(dc, surf)
 }
 
 func (s *selectionWindow) paintToolbarOn(dc uintptr, surf *pixelSurface) {
 	t, scale := s.d.theme, uiScale(s.hwnd)
 	bar := s.toolbar()
-	s.paintFrozenPanel(dc, bar)
+	clip := s.image.Bounds()
+	if surf != nil {
+		clip = s.paintBuffer.clipRect()
+	}
+	s.paintFrozenPanelOn(dc, surf, clip, bar)
 	primary := s.defaultOutput()
 	if primary == "copy" {
 		primary = "check"
@@ -136,10 +144,10 @@ func (s *selectionWindow) paintToolbarOn(dc uintptr, surf *pixelSurface) {
 		id := captureTools[i].id
 		disabled := (id == "undo" && !s.canUndo()) || (id == "redo" && len(s.redo) == 0)
 		if id == primary || id == s.tool {
-			roundPanel(dc, r, px(4, scale), t.Accent, t.Accent)
+			roundPanelOn(dc, surf, clip, r, px(4, scale), t.Accent, t.Accent)
 			color = t.AccentText
 		} else if i == s.toolbarHover {
-			roundPanel(dc, r, px(4, scale), t.SurfaceHover, t.SurfaceHover)
+			roundPanelOn(dc, surf, clip, r, px(4, scale), t.SurfaceHover, t.SurfaceHover)
 		}
 		if id == "close" && i == s.toolbarHover {
 			color = t.Danger
@@ -150,7 +158,7 @@ func (s *selectionWindow) paintToolbarOn(dc uintptr, surf *pixelSurface) {
 		size := px(18, scale)
 		x := (r.Min.X + r.Max.X - size) / 2
 		y := (r.Min.Y + r.Max.Y - size) / 2
-		icon(dc, id, image.Rect(x, y, x+size, y+size), color)
+		iconOn(dc, surf, clip, id, image.Rect(x, y, x+size, y+size), color)
 		if i == s.toolbarFocus {
 			frame(dc, r.Inset(1), t.Accent, 1)
 		}
@@ -162,20 +170,20 @@ func (s *selectionWindow) paintToolbarOn(dc uintptr, surf *pixelSurface) {
 		nPresets := len(presetInkColors)
 		customIdx := nPresets
 		eyeIdx := nPresets + 1
-		// Highlight hover/active backgrounds for eyedropper & stroke width buttons first (GDI).
+		// Highlight hover/active backgrounds for eyedropper & stroke width buttons.
 		if eyeIdx < len(opts) {
 			er := opts[eyeIdx]
 			eyeColor := t.Text
 			if s.eyedropper {
-				roundPanel(dc, er, px(4, scale), t.Accent, t.Accent)
+				roundPanelOn(dc, surf, clip, er, px(4, scale), t.Accent, t.Accent)
 				eyeColor = t.AccentText
 			} else if s.cursor.In(er) {
-				roundPanel(dc, er, px(4, scale), t.SurfaceHover, t.SurfaceHover)
+				roundPanelOn(dc, surf, clip, er, px(4, scale), t.SurfaceHover, t.SurfaceHover)
 			}
 			iconSize := px(16, scale)
 			ix := (er.Min.X + er.Max.X - iconSize) / 2
 			iy := (er.Min.Y + er.Max.Y - iconSize) / 2
-			icon(dc, "eyedropper", image.Rect(ix, iy, ix+iconSize, iy+iconSize), eyeColor)
+			iconOn(dc, surf, clip, "eyedropper", image.Rect(ix, iy, ix+iconSize, iy+iconSize), eyeColor)
 			// Vertical divider between color section and stroke widths.
 			divX := er.Max.X + px(4, scale)
 			line(dc, image.Pt(divX, er.Min.Y+px(4, scale)), image.Pt(divX, er.Max.Y-px(4, scale)), t.Border, 1)
@@ -183,14 +191,14 @@ func (s *selectionWindow) paintToolbarOn(dc uintptr, surf *pixelSurface) {
 		for wi, wv := range strokeWidths {
 			r := opts[eyeIdx+1+wi]
 			if s.strokeWidth == wv {
-				roundPanel(dc, r, px(4, scale), t.SurfaceHover, t.Border)
+				roundPanelOn(dc, surf, clip, r, px(4, scale), t.SurfaceHover, t.Border)
 			} else if s.cursor.In(r) {
-				roundPanel(dc, r, px(4, scale), t.SurfaceHover, t.SurfaceHover)
+				roundPanelOn(dc, surf, clip, r, px(4, scale), t.SurfaceHover, t.SurfaceHover)
 			}
 		}
 		if surf != nil {
 			call(gdi32, "GdiFlush")
-			clip := bar.Intersect(s.paintBuffer.clipRect())
+			barClip := bar.Intersect(clip)
 			// Anti-aliased preset color circles.
 			for i := 0; i < nPresets; i++ {
 				r := opts[i]
@@ -198,21 +206,21 @@ func (s *selectionWindow) paintToolbarOn(dc uintptr, surf *pixelSurface) {
 				cx := float64(r.Min.X+r.Max.X) * 0.5
 				cy := float64(r.Min.Y+r.Max.Y) * 0.5
 				rad := float64(px(7, scale))
-				fillAACircle(surf, clip, cx, cy, rad, c)
-				strokeAACircle(surf, clip, cx, cy, rad, max(1.0, scale), t.Border)
+				fillAACircle(surf, barClip, cx, cy, rad, c)
+				strokeAACircle(surf, barClip, cx, cy, rad, max(1.0, scale), t.Border)
 				if c == s.ink {
-					strokeAACircle(surf, clip, cx, cy, rad+float64(px(2, scale)), max(1.6, 1.8*scale), t.Accent)
+					strokeAACircle(surf, barClip, cx, cy, rad+float64(px(2, scale)), max(1.6, 1.8*scale), t.Accent)
 				} else if s.cursor.In(r) {
-					strokeAACircle(surf, clip, cx, cy, rad+float64(px(2, scale)), max(1.2, 1.3*scale), t.TextMuted)
+					strokeAACircle(surf, barClip, cx, cy, rad+float64(px(2, scale)), max(1.2, 1.3*scale), t.TextMuted)
 				}
 			}
 			// Custom HSV color wheel button.
 			cr := opts[customIdx]
-			drawAAColorWheel(surf, clip, cr.Inset(px(2, scale)), s.ink)
+			drawAAColorWheel(surf, barClip, cr.Inset(px(2, scale)), s.ink)
 			if s.colorPickerOpen || !s.isPresetInk(s.ink) {
 				cx := float64(cr.Min.X+cr.Max.X) * 0.5
 				cy := float64(cr.Min.Y+cr.Max.Y) * 0.5
-				strokeAACircle(surf, clip, cx, cy, float64(px(10, scale)), max(1.6, 1.8*scale), t.Accent)
+				strokeAACircle(surf, barClip, cx, cy, float64(px(10, scale)), max(1.6, 1.8*scale), t.Accent)
 			}
 			// Anti-aliased stroke width dots.
 			dotRadii := []float64{2.2, 3.6, 5.2, 6.8}
@@ -224,7 +232,7 @@ func (s *selectionWindow) paintToolbarOn(dc uintptr, surf *pixelSurface) {
 				if s.strokeWidth == strokeWidths[wi] {
 					dotColor = t.Accent
 				}
-				fillAACircle(surf, clip, cx, cy, dotRadii[wi]*scale, dotColor)
+				fillAACircle(surf, barClip, cx, cy, dotRadii[wi]*scale, dotColor)
 			}
 		} else {
 			for i := 0; i < nPresets; i++ {
@@ -279,13 +287,13 @@ func (s *selectionWindow) paintToolbarOn(dc uintptr, surf *pixelSurface) {
 		if monitor.Empty() {
 			monitor = s.image.Bounds()
 		}
-		paintToolbarHint(dc, hint, button, monitor, scale, t)
+		paintToolbarHintOn(dc, surf, clip, hint, button, monitor, scale, t)
 	} else if secondaryHint != "" {
 		monitor := currentMonitor(secondaryBtn.Min.Add(secondaryBtn.Size().Div(2)).Add(s.desktopBounds.Min)).Sub(s.desktopBounds.Min).Intersect(s.image.Bounds())
 		if monitor.Empty() {
 			monitor = s.image.Bounds()
 		}
-		paintToolbarHint(dc, secondaryHint, secondaryBtn, monitor, scale, t)
+		paintToolbarHintOn(dc, surf, clip, secondaryHint, secondaryBtn, monitor, scale, t)
 	}
 }
 
@@ -329,7 +337,11 @@ func (s *selectionWindow) sizeRect() image.Rectangle {
 func (s *selectionWindow) paintSize(dc uintptr) {
 	t, scale := s.d.theme, uiScale(s.hwnd)
 	r := s.sizeRect()
-	roundPanel(dc, r, px(4, scale), t.Background, t.Border)
+	var surf *pixelSurface
+	if dc == s.paintBuffer.dc {
+		surf = s.paintBuffer.surface()
+	}
+	roundPanelOn(dc, surf, s.paintBuffer.clipRect(), r, px(4, scale), t.Background, t.Border)
 	text(dc, fmt.Sprintf("%d × %d", s.selected.Dx(), s.selected.Dy()), r, rgbRef(t.Text))
 }
 
@@ -371,7 +383,11 @@ func (s *selectionWindow) paintMagnifier(dc uintptr) {
 			}
 		}
 	}
-	roundPanel(dc, r, px(int(t.Radius), scale), t.Background, t.Border)
+	var surf *pixelSurface
+	if dc == s.paintBuffer.dc {
+		surf = s.paintBuffer.surface()
+	}
+	roundPanelOn(dc, surf, s.paintBuffer.clipRect(), r, px(int(t.Radius), scale), t.Background, t.Border)
 	origin := r.Min.Add(image.Pt(pad, pad))
 	grid := image.Rectangle{Min: origin, Max: origin.Add(image.Pt(cols*cell, rows*cell))}
 	fill(dc, grid, rgbRef(t.Surface))
